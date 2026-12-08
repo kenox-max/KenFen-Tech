@@ -88,16 +88,18 @@ service cloud.firestore {
     function isValidParticipant(data) {
       return data.keys().hasAll([
           'uid', 'participantId', 'fullName', 'city', 'telegramUserId', 'telegramUsername',
-          'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode', 'accountStatus',
-          'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
+          'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode',
+          'cbeAccountMasked', 'locationStatus', 'kycPhotoStatus',
+          'accountStatus', 'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
           'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
           'challengesJoinedCount', 'tasksCompletedCount', 'preferredLocale',
           'lastActivityAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'uid', 'participantId', 'fullName', 'city', 'telegramUserId', 'telegramUsername',
-          'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode', 'accountStatus',
-          'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
+          'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode',
+          'cbeAccountMasked', 'locationStatus', 'kycPhotoStatus',
+          'accountStatus', 'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
           'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
           'challengesJoinedCount', 'tasksCompletedCount', 'preferredLocale',
           'lastActivityAt', 'createdAt', 'updatedAt'
@@ -111,6 +113,9 @@ service cloud.firestore {
         && data.phoneNumberMasked is string && data.phoneNumberMasked.size() <= 24
         && data.phoneVerified is bool
         && data.phoneVerificationMode in ['unverified', 'development_otp', 'sms_provider']
+        && data.cbeAccountMasked is string && data.cbeAccountMasked.size() <= 24
+        && data.locationStatus in ['captured', 'disabled', 'unavailable']
+        && data.kycPhotoStatus in ['not_submitted', 'pending_review', 'approved', 'retake_requested']
         && data.accountStatus in ['active', 'flagged', 'suspended', 'banned', 'deletion_requested']
         && data.activityStatus in ['new', 'active', 'highly_active', 'inactive', 'dormant', 'suspended']
         && data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100
@@ -130,15 +135,22 @@ service cloud.firestore {
 
     function isValidParticipantPrivatePii(data) {
       return data.keys().hasAll([
-          'uid', 'phoneE164', 'email', 'termsVersion', 'termsAcceptedAt',
+          'uid', 'phoneE164', 'cbeAccountNumber', 'locationLat', 'locationLng',
+          'locationAccuracyMeters', 'locationCapturedAt', 'email', 'termsVersion', 'termsAcceptedAt',
           'privacyVersion', 'privacyAcceptedAt', 'deletionRequestedAt', 'moderationNotes', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'phoneE164', 'email', 'termsVersion', 'termsAcceptedAt',
+          'uid', 'phoneE164', 'cbeAccountNumber', 'locationLat', 'locationLng',
+          'locationAccuracyMeters', 'locationCapturedAt', 'email', 'termsVersion', 'termsAcceptedAt',
           'privacyVersion', 'privacyAcceptedAt', 'deletionRequestedAt', 'moderationNotes', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.phoneE164 is string && data.phoneE164.size() <= 16
+        && data.cbeAccountNumber is string && data.cbeAccountNumber.size() <= 20
+        && data.locationLat is number && data.locationLat >= -90 && data.locationLat <= 90
+        && data.locationLng is number && data.locationLng >= -180 && data.locationLng <= 180
+        && data.locationAccuracyMeters is number && data.locationAccuracyMeters >= 0
+        && data.locationCapturedAt is string && data.locationCapturedAt.size() <= 40
         && data.email is string && data.email.size() <= 160
         && data.termsVersion is string && data.termsVersion.size() >= 1 && data.termsVersion.size() <= 24
         && data.termsAcceptedAt is timestamp
@@ -146,6 +158,24 @@ service cloud.firestore {
         && data.privacyAcceptedAt is timestamp
         && data.deletionRequestedAt is string && data.deletionRequestedAt.size() <= 40
         && data.moderationNotes is string && data.moderationNotes.size() <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipantPhotos(data) {
+      return data.keys().hasAll([
+          'uid', 'frontPhotoDataUrl', 'leftEarPhotoDataUrl', 'rightEarPhotoDataUrl',
+          'profilePhotoDataUrl', 'capturedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'frontPhotoDataUrl', 'leftEarPhotoDataUrl', 'rightEarPhotoDataUrl',
+          'profilePhotoDataUrl', 'capturedAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.frontPhotoDataUrl is string && data.frontPhotoDataUrl.size() >= 30 && data.frontPhotoDataUrl.size() <= 180000 && data.frontPhotoDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+        && data.leftEarPhotoDataUrl is string && data.leftEarPhotoDataUrl.size() >= 30 && data.leftEarPhotoDataUrl.size() <= 180000 && data.leftEarPhotoDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+        && data.rightEarPhotoDataUrl is string && data.rightEarPhotoDataUrl.size() >= 30 && data.rightEarPhotoDataUrl.size() <= 180000 && data.rightEarPhotoDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+        && data.profilePhotoDataUrl is string && data.profilePhotoDataUrl.size() >= 30 && data.profilePhotoDataUrl.size() <= 180000 && data.profilePhotoDataUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+        && data.capturedAt is string && data.capturedAt.size() <= 40
         && data.updatedAt is timestamp;
     }
 
@@ -470,6 +500,7 @@ service cloud.firestore {
             && incoming().accountStatus == 'active'
             && incoming().activityStatus == 'new'
             && incoming().phoneVerified == false
+            && incoming().kycPhotoStatus in ['not_submitted', 'pending_review']
           )
         )
         && incoming().createdAt == request.time
@@ -483,21 +514,23 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Admin full operational update (balances, risk, status, moderation)
+          // Admin full operational update (balances, risk, status, moderation, KYC photo review)
           (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'accountStatus', 'activityStatus', 'riskScore', 'riskLevel',
             'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
             'challengesJoinedCount', 'tasksCompletedCount', 'phoneVerified',
-            'phoneVerificationMode', 'lastActivityAt', 'updatedAt'
+            'phoneVerificationMode', 'kycPhotoStatus', 'lastActivityAt', 'updatedAt'
           ])) ||
-          // Owner Action 1: Update permitted profile fields
+          // Owner Action 1: Update permitted profile & CBE bank account fields
           (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'city', 'telegramUsername', 'preferredLocale', 'lastActivityAt', 'updatedAt'
+            'fullName', 'city', 'telegramUsername', 'preferredLocale', 'cbeAccountMasked', 'lastActivityAt', 'updatedAt'
           ])) ||
-          // Owner Action 2: Complete phone verification
-          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode', 'lastActivityAt', 'updatedAt'
-          ])) ||
+          // Owner Action 2: Update tracked geolocation status & verification photo submission status
+          (isOwner(uid)
+            && (incoming().kycPhotoStatus == existing().kycPhotoStatus || incoming().kycPhotoStatus in ['not_submitted', 'pending_review'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'locationStatus', 'kycPhotoStatus', 'lastActivityAt', 'updatedAt'
+            ])) ||
           // Owner Action 3: Request account deletion
           (isOwner(uid) && incoming().accountStatus == 'deletion_requested'
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])) ||
@@ -508,26 +541,45 @@ service cloud.firestore {
       allow delete: if false;
 
       match /private/{docId} {
-        allow get: if isValidId(uid) && isValidId(docId) && (isOwner(uid) || isSuperAdmin() || isPaymentAdmin());
+        allow get: if isValidId(uid) && isValidId(docId) && (
+          (docId == 'contact' && (isOwner(uid) || isSuperAdmin() || isPaymentAdmin())) ||
+          (docId == 'photos' && (isOwner(uid) || isAnyAdmin()))
+        );
         allow list: if false;
-        allow create: if isValidId(uid) && isValidId(docId) && docId == 'contact' && (isOwner(uid) || isSuperAdmin())
-          && isValidParticipantPrivatePii(incoming())
-          && incoming().uid == uid
-          && incoming().moderationNotes == ''
-          && incoming().deletionRequestedAt == ''
-          && incoming().updatedAt == request.time;
-        allow update: if isValidId(uid) && isValidId(docId) && docId == 'contact'
-          && isValidParticipantPrivatePii(incoming())
-          && incoming().uid == existing().uid
-          && incoming().termsVersion == existing().termsVersion
-          && incoming().termsAcceptedAt == existing().termsAcceptedAt
-          && incoming().privacyVersion == existing().privacyVersion
-          && incoming().privacyAcceptedAt == existing().privacyAcceptedAt
-          && incoming().updatedAt == request.time
-          && (
-            (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['phoneE164', 'deletionRequestedAt', 'updatedAt'])) ||
-            (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['moderationNotes', 'updatedAt']))
-          );
+        allow create: if isValidId(uid) && isValidId(docId) && (
+          (docId == 'contact' && (isOwner(uid) || isSuperAdmin())
+            && isValidParticipantPrivatePii(incoming())
+            && incoming().uid == uid
+            && incoming().moderationNotes == ''
+            && incoming().deletionRequestedAt == ''
+            && incoming().updatedAt == request.time) ||
+          (docId == 'photos' && (isOwner(uid) || isSuperAdmin())
+            && isValidParticipantPhotos(incoming())
+            && incoming().uid == uid
+            && incoming().updatedAt == request.time)
+        );
+        allow update: if isValidId(uid) && isValidId(docId) && (
+          (docId == 'contact'
+            && isValidParticipantPrivatePii(incoming())
+            && incoming().uid == existing().uid
+            && incoming().termsVersion == existing().termsVersion
+            && incoming().termsAcceptedAt == existing().termsAcceptedAt
+            && incoming().privacyVersion == existing().privacyVersion
+            && incoming().privacyAcceptedAt == existing().privacyAcceptedAt
+            && incoming().updatedAt == request.time
+            && (
+              (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
+                'phoneE164', 'cbeAccountNumber', 'locationLat', 'locationLng',
+                'locationAccuracyMeters', 'locationCapturedAt', 'deletionRequestedAt', 'updatedAt'
+              ])) ||
+              (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['moderationNotes', 'updatedAt']))
+            )) ||
+          (docId == 'photos'
+            && (isOwner(uid) || isSuperAdmin())
+            && isValidParticipantPhotos(incoming())
+            && incoming().uid == existing().uid
+            && incoming().updatedAt == request.time)
+        );
         allow delete: if false;
       }
     }

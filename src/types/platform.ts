@@ -29,6 +29,9 @@ export interface AdminUser {
   updatedAt: unknown;
 }
 
+export type LocationStatus = 'captured' | 'disabled' | 'unavailable';
+export type KycPhotoStatus = 'not_submitted' | 'pending_review' | 'approved' | 'retake_requested';
+
 export interface Participant {
   uid: string;
   participantId: string;
@@ -39,6 +42,9 @@ export interface Participant {
   phoneNumberMasked: string;
   phoneVerified: boolean;
   phoneVerificationMode: 'unverified' | 'development_otp' | 'sms_provider';
+  cbeAccountMasked: string;
+  locationStatus: LocationStatus;
+  kycPhotoStatus: KycPhotoStatus;
   accountStatus: AccountStatus;
   activityStatus: ActivityStatus;
   riskScore: number;
@@ -59,6 +65,11 @@ export interface Participant {
 export interface ParticipantPrivatePii {
   uid: string;
   phoneE164: string;
+  cbeAccountNumber: string;
+  locationLat: number;
+  locationLng: number;
+  locationAccuracyMeters: number;
+  locationCapturedAt: string;
   email: string;
   termsVersion: string;
   termsAcceptedAt: unknown;
@@ -66,6 +77,16 @@ export interface ParticipantPrivatePii {
   privacyAcceptedAt: unknown;
   deletionRequestedAt: string;
   moderationNotes: string;
+  updatedAt: unknown;
+}
+
+export interface ParticipantPhotos {
+  uid: string;
+  frontPhotoDataUrl: string;
+  leftEarPhotoDataUrl: string;
+  rightEarPhotoDataUrl: string;
+  profilePhotoDataUrl: string;
+  capturedAt: string;
   updatedAt: unknown;
 }
 

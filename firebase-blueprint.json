@@ -29,6 +29,9 @@
         "phoneNumberMasked": { "type": "string", "maxLength": 24 },
         "phoneVerified": { "type": "boolean" },
         "phoneVerificationMode": { "type": "string", "enum": ["unverified", "development_otp", "sms_provider"] },
+        "cbeAccountMasked": { "type": "string", "maxLength": 24 },
+        "locationStatus": { "type": "string", "enum": ["captured", "disabled", "unavailable"] },
+        "kycPhotoStatus": { "type": "string", "enum": ["not_submitted", "pending_review", "approved", "retake_requested"] },
         "accountStatus": { "type": "string", "enum": ["active", "flagged", "suspended", "banned", "deletion_requested"] },
         "activityStatus": { "type": "string", "enum": ["new", "active", "highly_active", "inactive", "dormant", "suspended"] },
         "riskScore": { "type": "integer" },
@@ -47,7 +50,8 @@
       },
       "required": [
         "uid", "participantId", "fullName", "city", "telegramUserId", "telegramUsername",
-        "phoneNumberMasked", "phoneVerified", "phoneVerificationMode", "accountStatus",
+        "phoneNumberMasked", "phoneVerified", "phoneVerificationMode", "cbeAccountMasked",
+        "locationStatus", "kycPhotoStatus", "accountStatus",
         "activityStatus", "riskScore", "riskLevel", "referralCode", "referredByUid",
         "availableBalanceCents", "pendingBalanceCents", "lifetimeEarningsCents",
         "challengesJoinedCount", "tasksCompletedCount", "preferredLocale",
@@ -56,11 +60,16 @@
     },
     "ParticipantPrivatePii": {
       "title": "ParticipantPrivatePii",
-      "description": "Isolated PII, phone E.164, legal consents, and internal moderation notes.",
+      "description": "Isolated PII, CBE account number, tracked geolocation, legal consents, and internal moderation notes.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "phoneE164": { "type": "string", "maxLength": 16 },
+        "cbeAccountNumber": { "type": "string", "maxLength": 20 },
+        "locationLat": { "type": "number" },
+        "locationLng": { "type": "number" },
+        "locationAccuracyMeters": { "type": "number" },
+        "locationCapturedAt": { "type": "string", "maxLength": 40 },
         "email": { "type": "string", "maxLength": 160 },
         "termsVersion": { "type": "string", "minLength": 1, "maxLength": 24 },
         "termsAcceptedAt": { "type": "string", "format": "date-time" },
@@ -71,8 +80,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "uid", "phoneE164", "email", "termsVersion", "termsAcceptedAt",
+        "uid", "phoneE164", "cbeAccountNumber", "locationLat", "locationLng",
+        "locationAccuracyMeters", "locationCapturedAt", "email", "termsVersion", "termsAcceptedAt",
         "privacyVersion", "privacyAcceptedAt", "deletionRequestedAt", "moderationNotes", "updatedAt"
+      ]
+    },
+    "ParticipantPhotos": {
+      "title": "ParticipantPhotos",
+      "description": "Private multi-angle face, ear, and profile verification photos accessible only to owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "frontPhotoDataUrl": { "type": "string", "maxLength": 180000 },
+        "leftEarPhotoDataUrl": { "type": "string", "maxLength": 180000 },
+        "rightEarPhotoDataUrl": { "type": "string", "maxLength": 180000 },
+        "profilePhotoDataUrl": { "type": "string", "maxLength": 180000 },
+        "capturedAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "frontPhotoDataUrl", "leftEarPhotoDataUrl", "rightEarPhotoDataUrl",
+        "profilePhotoDataUrl", "capturedAt", "updatedAt"
       ]
     },
     "TelegramIndex": {

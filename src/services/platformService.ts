@@ -13,8 +13,13 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
-import { maskAccountNumber, maskPhoneNumber, normalizeEthiopianPhoneToE164 } from '../shared/ethiopia.ts';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import {
+  maskAccountNumber,
+  maskPhoneNumber,
+  normalizeCbeAccountNumber,
+  normalizeEthiopianPhoneToE164,
+} from '../shared/ethiopia.ts';
 import { evaluateParticipantRisk } from '../shared/fraudEngine.ts';
 import {
   AccountStatus,
@@ -26,8 +31,11 @@ import {
   CampaignStatus,
   DEFAULT_PLATFORM_SETTINGS,
   FraudAlert,
+  KycPhotoStatus,
+  LocationStatus,
   NotificationItem,
   Participant,
+  ParticipantPhotos,
   ParticipantPrivatePii,
   PlatformSettings,
   ReferralRecord,
@@ -124,7 +132,22 @@ export async function registerPermanentParticipant(input: {
   city: string;
   telegramUserId: string;
   telegramUsername: string;
-  phoneRaw: string;
+  phoneRaw?: string;
+  cbeAccountRaw: string;
+  location?: {
+    lat: number;
+    lng: number;
+    accuracyMeters: number;
+    capturedAt: string;
+    status: LocationStatus;
+  };
+  photos?: {
+    frontPhotoDataUrl: string;
+    leftEarPhotoDataUrl: string;
+    rightEarPhotoDataUrl: string;
+    profilePhotoDataUrl: string;
+    capturedAt: string;
+  };
   referralCodeUsed?: string;
   termsVersion: string;
   privacyVersion: string;
@@ -134,9 +157,19 @@ export async function registerPermanentParticipant(input: {
     throw new Error('Telegram User ID must be a 4 to 20 digit numeric ID.');
   }
 
-  const e164 = normalizeEthiopianPhoneToE164(input.phoneRaw);
-  if (!e164) {
-    throw new Error('Please provide a valid Ethiopian mobile number (+2519... or +2517...).');
+  const cbeAccountNumber = normalizeCbeAccountNumber(input.cbeAccountRaw);
+  if (!cbeAccountNumber) {
+    throw new Error('Please enter a valid Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits).');
+  }
+
+  let e164 = '';
+  const trimmedPhone = (input.phoneRaw || '').trim();
+  if (trimmedPhone) {
+    const normalizedPhone = normalizeEthiopianPhoneToE164(trimmedPhone);
+    if (!normalizedPhone) {
+      throw new Error('Optional Ethiopian mobile number is invalid. Use +2519..., +2517..., 09..., or leave blank.');
+    }
+    e164 = normalizedPhone;
   }
 
   // Verify Telegram ID uniqueness before transaction
@@ -173,6 +206,9 @@ export async function registerPermanentParticipant(input: {
   const participantId = `KF-ET-${suffix}${randCode}`.slice(0, 14);
   const referralCode = `KF${suffix}${randCode}`.slice(0, 10);
 
+  const locationStatus: LocationStatus = input.location?.status ?? 'disabled';
+  const kycPhotoStatus: KycPhotoStatus = input.photos ? 'pending_review' : 'not_submitted';
+
   const participantData: Participant = {
     uid: input.uid,
     participantId,
@@ -180,9 +216,12 @@ export async function registerPermanentParticipant(input: {
     city: input.city.trim().slice(0, 60),
     telegramUserId: cleanTelegramId,
     telegramUsername: input.telegramUsername.replace(/^@/, '').trim().slice(0, 64),
-    phoneNumberMasked: maskPhoneNumber(e164),
+    phoneNumberMasked: e164 ? maskPhoneNumber(e164) : 'Not required',
     phoneVerified: false,
     phoneVerificationMode: 'unverified',
+    cbeAccountMasked: maskAccountNumber(cbeAccountNumber),
+    locationStatus,
+    kycPhotoStatus,
     accountStatus: 'active',
     activityStatus: 'new',
     riskScore: 0,
@@ -203,6 +242,11 @@ export async function registerPermanentParticipant(input: {
   const privatePiiData: ParticipantPrivatePii = {
     uid: input.uid,
     phoneE164: e164,
+    cbeAccountNumber,
+    locationLat: input.location?.status === 'captured' ? input.location.lat : 0,
+    locationLng: input.location?.status === 'captured' ? input.location.lng : 0,
+    locationAccuracyMeters: input.location?.status === 'captured' ? input.location.accuracyMeters : 0,
+    locationCapturedAt: input.location?.status === 'captured' ? input.location.capturedAt : '',
     email: input.email.slice(0, 160),
     termsVersion: input.termsVersion,
     termsAcceptedAt: serverTimestamp(),
@@ -217,6 +261,19 @@ export async function registerPermanentParticipant(input: {
     const batch = writeBatch(db);
     batch.set(doc(db, 'participants', input.uid), participantData);
     batch.set(doc(db, 'participants', input.uid, 'private', 'contact'), privatePiiData);
+
+    if (input.photos) {
+      batch.set(doc(db, 'participants', input.uid, 'private', 'photos'), {
+        uid: input.uid,
+        frontPhotoDataUrl: input.photos.frontPhotoDataUrl,
+        leftEarPhotoDataUrl: input.photos.leftEarPhotoDataUrl,
+        rightEarPhotoDataUrl: input.photos.rightEarPhotoDataUrl,
+        profilePhotoDataUrl: input.photos.profilePhotoDataUrl,
+        capturedAt: input.photos.capturedAt,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     batch.set(tgRef, {
       telegramUserId: cleanTelegramId,
       uid: input.uid,
@@ -245,7 +302,7 @@ export async function registerPermanentParticipant(input: {
     batch.set(doc(db, 'activityEvents', makeId('act')), {
       participantUid: input.uid,
       eventType: 'registration',
-      summary: `Permanent profile ${participantId} registered with Terms ${input.termsVersion} & Privacy ${input.privacyVersion}.`,
+      summary: `Permanent profile ${participantId} registered with CBE ${participantData.cbeAccountMasked} and Terms ${input.termsVersion}.`,
       createdAt: serverTimestamp(),
     });
 
@@ -253,7 +310,7 @@ export async function registerPermanentParticipant(input: {
       recipientUid: input.uid,
       category: 'verification',
       title: 'Welcome to KenFen-Tech',
-      message: `Your permanent ID ${participantId} is active. Complete phone verification to unlock ETB withdrawals.`,
+      message: `Your permanent ID ${participantId} is active. Browse promotional tasks and track ETB payouts to your CBE account.`,
       read: false,
       createdAt: serverTimestamp(),
     });
@@ -265,37 +322,81 @@ export async function registerPermanentParticipant(input: {
   }
 }
 
-export async function completePhoneVerification(
+export async function updateParticipantProfile(
   uid: string,
-  phoneE164: string,
-  mode: 'development_otp' | 'sms_provider',
+  updates: {
+    fullName: string;
+    city: string;
+    telegramUsername: string;
+    preferredLocale: 'en' | 'am';
+    cbeAccountRaw?: string;
+  },
+  existingPii?: ParticipantPrivatePii | null,
+) {
+  try {
+    const batch = writeBatch(db);
+    const participantPatch: Record<string, unknown> = {
+      fullName: updates.fullName.trim().slice(0, 100),
+      city: updates.city.trim().slice(0, 60),
+      telegramUsername: updates.telegramUsername.replace(/^@/, '').trim().slice(0, 64),
+      preferredLocale: updates.preferredLocale,
+      lastActivityAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (updates.cbeAccountRaw !== undefined && updates.cbeAccountRaw.trim() !== '') {
+      const normalizedCbe = normalizeCbeAccountNumber(updates.cbeAccountRaw);
+      if (!normalizedCbe) {
+        throw new Error('CBE account number must contain 10 to 16 digits.');
+      }
+      participantPatch.cbeAccountMasked = maskAccountNumber(normalizedCbe);
+      batch.update(doc(db, 'participants', uid, 'private', 'contact'), {
+        cbeAccountNumber: normalizedCbe,
+        ...(existingPii?.locationLat === undefined
+          ? {
+              locationLat: 0,
+              locationLng: 0,
+              locationAccuracyMeters: 0,
+              locationCapturedAt: '',
+            }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.update(doc(db, 'participants', uid), participantPatch);
+    await batch.commit();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('CBE account')) throw err;
+    handleFirestoreError(err, OperationType.UPDATE, `participants/${uid}`);
+  }
+}
+
+export async function updateParticipantLocation(
+  uid: string,
+  location: {
+    lat: number;
+    lng: number;
+    accuracyMeters: number;
+    capturedAt: string;
+    status: LocationStatus;
+  },
+  existingPii?: ParticipantPrivatePii | null,
 ) {
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'participants', uid), {
-      phoneNumberMasked: maskPhoneNumber(phoneE164),
-      phoneVerified: true,
-      phoneVerificationMode: mode,
+      locationStatus: location.status,
       lastActivityAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     batch.update(doc(db, 'participants', uid, 'private', 'contact'), {
-      phoneE164,
+      locationLat: location.status === 'captured' ? location.lat : 0,
+      locationLng: location.status === 'captured' ? location.lng : 0,
+      locationAccuracyMeters: location.status === 'captured' ? location.accuracyMeters : 0,
+      locationCapturedAt: location.status === 'captured' ? location.capturedAt : '',
+      ...(existingPii?.cbeAccountNumber === undefined ? { cbeAccountNumber: '' } : {}),
       updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'activityEvents', makeId('act')), {
-      participantUid: uid,
-      eventType: 'phone_verified',
-      summary: `Phone number verified via ${mode === 'development_otp' ? 'Development OTP Gateway' : 'SMS Provider'}.`,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'notifications', makeId('notif')), {
-      recipientUid: uid,
-      category: 'verification',
-      title: 'Phone Number Verified',
-      message: 'Your Ethiopian mobile number is now verified for Telebirr and CBE Birr withdrawals.',
-      read: false,
-      createdAt: serverTimestamp(),
     });
     await batch.commit();
   } catch (err) {
@@ -303,21 +404,96 @@ export async function completePhoneVerification(
   }
 }
 
-export async function updateParticipantProfile(
+export async function saveParticipantKycPhotos(
   uid: string,
-  updates: { fullName: string; city: string; telegramUsername: string; preferredLocale: 'en' | 'am' },
+  photos: {
+    frontPhotoDataUrl: string;
+    leftEarPhotoDataUrl: string;
+    rightEarPhotoDataUrl: string;
+    profilePhotoDataUrl: string;
+    capturedAt: string;
+  },
 ) {
   try {
-    await updateDoc(doc(db, 'participants', uid), {
-      fullName: updates.fullName.trim().slice(0, 100),
-      city: updates.city.trim().slice(0, 60),
-      telegramUsername: updates.telegramUsername.replace(/^@/, '').trim().slice(0, 64),
-      preferredLocale: updates.preferredLocale,
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'participants', uid, 'private', 'photos'), {
+      uid,
+      frontPhotoDataUrl: photos.frontPhotoDataUrl,
+      leftEarPhotoDataUrl: photos.leftEarPhotoDataUrl,
+      rightEarPhotoDataUrl: photos.rightEarPhotoDataUrl,
+      profilePhotoDataUrl: photos.profilePhotoDataUrl,
+      capturedAt: photos.capturedAt,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'participants', uid), {
+      kycPhotoStatus: 'pending_review',
       lastActivityAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    batch.set(doc(db, 'activityEvents', makeId('act')), {
+      participantUid: uid,
+      eventType: 'kyc_photos_submitted',
+      summary: 'Submitted multi-angle camera verification & profile photos (face, left ear, right ear, portrait).',
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `participants/${uid}`);
+    handleFirestoreError(err, OperationType.WRITE, `participants/${uid}/private/photos`);
+  }
+}
+
+export async function loadParticipantPhotos(uid: string): Promise<ParticipantPhotos | null> {
+  try {
+    const snap = await getDoc(doc(db, 'participants', uid, 'private', 'photos'));
+    return snap.exists() ? (snap.data() as ParticipantPhotos) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `participants/${uid}/private/photos`);
+  }
+}
+
+export async function reviewParticipantKycPhotos(params: {
+  participant: Participant;
+  decision: 'approved' | 'retake_requested';
+  reason: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: string;
+}) {
+  const { participant, decision, reason, actorUid, actorEmail, actorRole } = params;
+  const cleanReason = reason.trim() || (decision === 'approved' ? 'All face and ear verification angles approved.' : 'Please retake clear photos of your face and both ears.');
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'participants', participant.uid), {
+      kycPhotoStatus: decision,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', makeId('notif')), {
+      recipientUid: participant.uid,
+      category: 'verification',
+      title: decision === 'approved' ? 'Camera Photos Approved' : 'Photo Retake Requested',
+      message: cleanReason.slice(0, 500),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'activityEvents', makeId('act')), {
+      participantUid: participant.uid,
+      eventType: `kyc_photos_${decision}`,
+      summary: `Admin ${decision === 'approved' ? 'approved' : 'requested retake for'} verification photos: ${cleanReason}`,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'adminAuditLogs', makeId('audit')), {
+      actorUid,
+      actorEmail,
+      actorRole,
+      action: `kyc_photos_${decision}`,
+      targetType: 'participant',
+      targetId: participant.uid,
+      reason: cleanReason.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `participants/${participant.uid}`);
   }
 }
 
@@ -475,9 +651,6 @@ export async function createWithdrawalRequest(params: {
 }) {
   const { participant, amountCents, method, accountLabel, accountNumber, settings, existingWithdrawals } = params;
 
-  if (!participant.phoneVerified) {
-    throw new Error('Phone verification is required before requesting a withdrawal.');
-  }
   if (participant.accountStatus === 'flagged' || participant.accountStatus === 'suspended' || participant.accountStatus === 'banned') {
     throw new Error('Withdrawals are currently held pending account compliance review.');
   }
@@ -1474,6 +1647,9 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
       tgId: '510020101',
       tgUser: 'abebe_dev',
       phone: '+251911203040',
+      cbe: '1000248910321',
+      lat: 9.0192,
+      lng: 38.7525,
       avail: 20000,
       life: 20000,
       tasks: 5,
@@ -1489,6 +1665,9 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
       tgId: '510020202',
       tgUser: 'tigist_h',
       phone: '+251922405060',
+      cbe: '1000395120448',
+      lat: 7.0504,
+      lng: 38.4955,
       avail: 15000,
       life: 15000,
       tasks: 2,
@@ -1504,6 +1683,9 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
       tgId: '510020303',
       tgUser: 'dawit_bd',
       phone: '+251711889900',
+      cbe: '1000511890212',
+      lat: 0,
+      lng: 0,
       avail: 5000,
       life: 5000,
       tasks: 1,
@@ -1519,6 +1701,9 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
       tgId: '510020404',
       tgUser: 'meron_g',
       phone: '+251933708090',
+      cbe: '1000674321980',
+      lat: 8.54,
+      lng: 39.27,
       avail: 0,
       life: 0,
       tasks: 0,
@@ -1529,6 +1714,7 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
   ] as const;
 
   for (const sp of sampleParticipants) {
+    const hasLoc = Number(sp.lat) !== 0 && Number(sp.lng) !== 0;
     batch.set(doc(db, 'participants', sp.uid), {
       uid: sp.uid,
       participantId: sp.participantId,
@@ -1537,8 +1723,11 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
       telegramUserId: sp.tgId,
       telegramUsername: sp.tgUser,
       phoneNumberMasked: maskPhoneNumber(sp.phone),
-      phoneVerified: true,
-      phoneVerificationMode: 'development_otp',
+      phoneVerified: false,
+      phoneVerificationMode: 'unverified',
+      cbeAccountMasked: maskAccountNumber(sp.cbe),
+      locationStatus: hasLoc ? 'captured' : 'disabled',
+      kycPhotoStatus: 'not_submitted',
       accountStatus: sp.risk >= 30 ? 'flagged' : 'active',
       activityStatus: sp.act,
       riskScore: sp.risk,
@@ -1558,6 +1747,11 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
     batch.set(doc(db, 'participants', sp.uid, 'private', 'contact'), {
       uid: sp.uid,
       phoneE164: sp.phone,
+      cbeAccountNumber: sp.cbe,
+      locationLat: sp.lat,
+      locationLng: sp.lng,
+      locationAccuracyMeters: hasLoc ? 18 : 0,
+      locationCapturedAt: hasLoc ? new Date().toISOString() : '',
       email: `${sp.tgUser}@example.et`,
       termsVersion: 'v2026.1',
       termsAcceptedAt: serverTimestamp(),
@@ -1700,6 +1894,7 @@ export async function fetchParticipantPortalData(uid: string) {
     ticketsSnap,
     alertsSnap,
     privateSnap,
+    photosSnap,
   ] = await Promise.all([
     getDocs(query(collection(db, 'campaigns'), where('status', 'in', ['published', 'paused', 'ended']), limit(50))),
     getDocs(query(collection(db, 'tasks'), where('status', 'in', ['active', 'paused', 'closed']), limit(100))),
@@ -1712,6 +1907,7 @@ export async function fetchParticipantPortalData(uid: string) {
     getDocs(query(collection(db, 'supportTickets'), where('participantUid', '==', uid), limit(50))),
     getDocs(query(collection(db, 'fraudAlerts'), where('participantUid', '==', uid), limit(25))),
     getDoc(doc(db, 'participants', uid, 'private', 'contact')),
+    getDoc(doc(db, 'participants', uid, 'private', 'photos')),
   ]);
 
   const sortByCreatedDesc = <T extends { createdAt?: unknown; submittedAt?: unknown }>(arr: T[]) =>
@@ -1745,5 +1941,6 @@ export async function fetchParticipantPortalData(uid: string) {
       alertsSnap.docs.map((d) => ({ ...(d.data() as Omit<FraudAlert, 'id'>), id: d.id })),
     ),
     privatePii: privateSnap.exists() ? (privateSnap.data() as ParticipantPrivatePii) : null,
+    photos: photosSnap.exists() ? (photosSnap.data() as ParticipantPhotos) : null,
   };
 }

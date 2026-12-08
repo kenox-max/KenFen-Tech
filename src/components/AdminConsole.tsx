@@ -5,12 +5,14 @@ import {
   AlertTriangle,
   BarChart3,
   Briefcase,
+  Camera,
   CheckCircle2,
   CreditCard,
   Database,
   Download,
   FileCheck2,
   LogOut,
+  MapPin,
   Moon,
   RefreshCw,
   Search,
@@ -26,12 +28,14 @@ import {
   createTaskRecord,
   fetchAllAdminCollections,
   formatTimestamp,
+  loadParticipantPhotos,
   loadParticipantPiiForAdmin,
   moderateParticipant,
   processWithdrawalTransaction,
   qualifyAndRewardReferral,
   replySupportTicket,
   resolveFraudAlert,
+  reviewParticipantKycPhotos,
   reviewSubmissionTransaction,
   savePlatformSettings,
   seedDevelopmentData,
@@ -49,6 +53,7 @@ import {
   CampaignStatus,
   FraudAlert,
   Participant,
+  ParticipantPhotos,
   ParticipantPrivatePii,
   PlatformSettings,
   ReferralRecord,
@@ -116,14 +121,18 @@ export function AdminConsole({
   const [crmSearch, setCrmSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [verifiedFilter, setVerifiedFilter] = useState('all');
-  const [activityFilter, setActivityFilter] = useState('all');
+  const [photoFilter, setPhotoFilter] = useState('all');
   const [riskFilter, setRiskFilter] = useState('all');
   const [crmPage, setCrmPage] = useState(1);
 
   // Selected Participant Detail Drawer
   const [selectedParticipant, setSelectedParticipant] = useState<Participant | null>(null);
   const [selectedPii, setSelectedPii] = useState<ParticipantPrivatePii | null>(null);
+  const [selectedPhotos, setSelectedPhotos] = useState<ParticipantPhotos | null>(null);
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
+  const [zoomedPhoto, setZoomedPhoto] = useState<{ label: string; src: string } | null>(null);
+  const [photoReviewNote, setPhotoReviewNote] = useState('');
+  const [reviewingPhotos, setReviewingPhotos] = useState(false);
   const [modStatus, setModStatus] = useState<AccountStatus>('active');
   const [modReason, setModReason] = useState('');
   const [modNotes, setModNotes] = useState('');
@@ -210,7 +219,7 @@ export function AdminConsole({
           city: p.city,
           telegramUsername: p.telegramUsername,
           accountStatus: p.accountStatus,
-          phoneVerified: p.phoneVerified,
+          kycPhotoStatus: p.kycPhotoStatus,
           tasksCompletedCount: p.tasksCompletedCount,
           challengesJoinedCount: p.challengesJoinedCount,
           lifetimeEarningsCents: p.lifetimeEarningsCents,
@@ -234,7 +243,9 @@ export function AdminConsole({
     const now = Date.now();
     const weekAgo = now - 7 * 24 * 3600 * 1000;
     const totalParticipants = enrichedParticipants.length;
-    const verifiedParticipants = enrichedParticipants.filter((p) => p.phoneVerified).length;
+    const photosSubmittedParticipants = enrichedParticipants.filter(
+      (p) => p.kycPhotoStatus === 'approved' || p.kycPhotoStatus === 'pending_review',
+    ).length;
     const activeParticipants = enrichedParticipants.filter(
       (p) => p.computedActivity === 'active' || p.computedActivity === 'highly_active',
     ).length;
@@ -252,7 +263,7 @@ export function AdminConsole({
 
     return {
       totalParticipants,
-      verifiedParticipants,
+      photosSubmittedParticipants,
       activeParticipants,
       newRegistrations,
       approvedTasks,
@@ -290,18 +301,16 @@ export function AdminConsole({
           p.fullName.toLowerCase().includes(q) ||
           p.telegramUsername.toLowerCase().includes(q) ||
           p.telegramUserId.toLowerCase().includes(q) ||
-          p.phoneNumberMasked.toLowerCase().includes(q);
+          (p.cbeAccountMasked || '').toLowerCase().includes(q);
         if (!hit) return false;
       }
       if (cityFilter !== 'all' && p.city !== cityFilter) return false;
       if (statusFilter !== 'all' && p.accountStatus !== statusFilter) return false;
-      if (verifiedFilter === 'verified' && !p.phoneVerified) return false;
-      if (verifiedFilter === 'unverified' && p.phoneVerified) return false;
-      if (activityFilter !== 'all' && p.computedActivity !== activityFilter) return false;
+      if (photoFilter !== 'all' && (p.kycPhotoStatus || 'not_submitted') !== photoFilter) return false;
       if (riskFilter !== 'all' && p.riskLevel !== riskFilter) return false;
       return true;
     });
-  }, [enrichedParticipants, crmSearch, cityFilter, statusFilter, verifiedFilter, activityFilter, riskFilter]);
+  }, [enrichedParticipants, crmSearch, cityFilter, statusFilter, photoFilter, riskFilter]);
 
   const PAGE_SIZE = 10;
   const totalCrmPages = Math.max(1, Math.ceil(filteredCrmParticipants.length / PAGE_SIZE));
@@ -311,14 +320,55 @@ export function AdminConsole({
     setSelectedParticipant(p);
     setModStatus(p.accountStatus);
     setModReason('');
+    setPhotoReviewNote('');
     setSelectedPii(null);
+    setSelectedPhotos(null);
+    setZoomedPhoto(null);
     setModNotes('');
+    setLoadingPhotos(true);
+
+    const [piiResult, photosResult] = await Promise.allSettled([
+      loadParticipantPiiForAdmin(p.uid),
+      loadParticipantPhotos(p.uid),
+    ]);
+
+    if (piiResult.status === 'fulfilled' && piiResult.value) {
+      setSelectedPii(piiResult.value);
+      setModNotes(piiResult.value.moderationNotes || '');
+    }
+    if (photosResult.status === 'fulfilled') {
+      setSelectedPhotos(photosResult.value);
+    }
+    setLoadingPhotos(false);
+  }
+
+  async function handlePhotoReview(decision: 'approved' | 'retake_requested') {
+    if (!selectedParticipant) return;
+    setReviewingPhotos(true);
     try {
-      const pii = await loadParticipantPiiForAdmin(p.uid);
-      setSelectedPii(pii);
-      setModNotes(pii?.moderationNotes || '');
-    } catch {
-      // Non-payment/non-super admins may not have PII access
+      await reviewParticipantKycPhotos({
+        participant: selectedParticipant,
+        decision,
+        reason: photoReviewNote,
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        actorRole: adminRole,
+      });
+      setSelectedParticipant((prev) => (prev ? { ...prev, kycPhotoStatus: decision } : prev));
+      setPhotoReviewNote('');
+      pushToast({
+        type: 'success',
+        title: decision === 'approved' ? 'User photos approved' : 'Photo retake requested',
+      });
+      await loadAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Photo review failed',
+        description: err instanceof Error ? err.message : 'Unable to save review decision.',
+      });
+    } finally {
+      setReviewingPhotos(false);
     }
   }
 
@@ -372,7 +422,7 @@ export function AdminConsole({
         city: p.city,
         accountStatus: p.accountStatus,
         activityStatus: p.computedActivity,
-        phoneVerified: p.phoneVerified,
+        kycPhotoStatus: p.kycPhotoStatus,
         challengesJoinedCount: p.challengesJoinedCount,
         tasksCompletedCount: p.tasksCompletedCount,
         lifetimeEarningsEtb: (p.lifetimeEarningsCents / 100).toFixed(2),
@@ -638,7 +688,7 @@ export function AdminConsole({
                   <p className="text-xs text-slate-500">Total Participants</p>
                   <p className="text-2xl font-semibold font-mono mt-1">{kpis.totalParticipants}</p>
                   <p className="text-xs text-slate-500 mt-1">
-                    {kpis.verifiedParticipants} verified · {kpis.newRegistrations} new (7d)
+                    {kpis.photosSubmittedParticipants} photo KYC · {kpis.newRegistrations} new (7d)
                   </p>
                 </div>
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
@@ -789,16 +839,18 @@ export function AdminConsole({
                   </select>
 
                   <select
-                    value={verifiedFilter}
+                    value={photoFilter}
                     onChange={(e) => {
-                      setVerifiedFilter(e.target.value);
+                      setPhotoFilter(e.target.value);
                       setCrmPage(1);
                     }}
                     className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
                   >
-                    <option value="all">All Verification</option>
-                    <option value="verified">Phone Verified</option>
-                    <option value="unverified">Unverified</option>
+                    <option value="all">All Camera Photos</option>
+                    <option value="pending_review">Photos Pending Review</option>
+                    <option value="approved">Photos Approved</option>
+                    <option value="retake_requested">Retake Requested</option>
+                    <option value="not_submitted">No Photos Yet</option>
                   </select>
 
                   <select
@@ -823,9 +875,9 @@ export function AdminConsole({
                         <th className="py-2.5 px-3 font-medium">ID</th>
                         <th className="py-2.5 px-3 font-medium">Full Name</th>
                         <th className="py-2.5 px-3 font-medium">Telegram</th>
-                        <th className="py-2.5 px-3 font-medium">Phone</th>
+                        <th className="py-2.5 px-3 font-medium">CBE &amp; Location</th>
+                        <th className="py-2.5 px-3 font-medium">Photo KYC</th>
                         <th className="py-2.5 px-3 font-medium">City</th>
-                        <th className="py-2.5 px-3 font-medium">Activity</th>
                         <th className="py-2.5 px-3 font-medium text-right">Tasks</th>
                         <th className="py-2.5 px-3 font-medium text-right">Earnings</th>
                         <th className="py-2.5 px-3 font-medium">Status</th>
@@ -853,9 +905,13 @@ export function AdminConsole({
                             <td className="py-2.5 px-3 font-mono text-slate-500">
                               @{p.telegramUsername || '—'} ({p.telegramUserId})
                             </td>
-                            <td className="py-2.5 px-3">{p.phoneVerified ? 'Verified' : 'Pending'}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
+                              {p.cbeAccountMasked || '—'} · {p.locationStatus === 'captured' ? 'GPS' : 'Off'}
+                            </td>
+                            <td className="py-2.5 px-3 capitalize">
+                              {(p.kycPhotoStatus || 'not_submitted').replace('_', ' ')}
+                            </td>
                             <td className="py-2.5 px-3">{p.city}</td>
-                            <td className="py-2.5 px-3">{p.computedActivity.replace('_', ' ')}</td>
                             <td className="py-2.5 px-3 text-right font-mono">{p.tasksCompletedCount}</td>
                             <td className="py-2.5 px-3 text-right font-mono">{formatEtbCents(p.lifetimeEarningsCents)}</td>
                             <td className="py-2.5 px-3">{p.accountStatus}</td>
@@ -916,10 +972,31 @@ export function AdminConsole({
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <div className="lg:col-span-5 space-y-4">
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
-                        <h4 className="font-semibold text-sm">Authorized Personal &amp; Consent Info</h4>
+                        <h4 className="font-semibold text-sm">Authorized Personal, CBE &amp; Location Info</h4>
                         <p>
-                          Phone (E.164):{' '}
-                          <span className="font-mono">{selectedPii?.phoneE164 || selectedParticipant.phoneNumberMasked}</span>
+                          CBE Account:{' '}
+                          <span className="font-mono font-semibold">
+                            {selectedPii?.cbeAccountNumber || selectedParticipant.cbeAccountMasked || 'Not set'}
+                          </span>
+                        </p>
+                        <p className="flex items-start gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          <span>
+                            Tracked Location:{' '}
+                            <span className="font-mono tabular-nums">
+                              {selectedPii?.locationCapturedAt
+                                ? `${selectedPii.locationLat.toFixed(5)}, ${selectedPii.locationLng.toFixed(5)} (±${selectedPii.locationAccuracyMeters}m · ${formatTimestamp(selectedPii.locationCapturedAt)})`
+                                : selectedParticipant.locationStatus === 'captured'
+                                  ? 'Captured (restricted to Super/Payment Admin)'
+                                  : 'Device location not opened / not captured'}
+                            </span>
+                          </span>
+                        </p>
+                        <p>
+                          Optional Contact Phone:{' '}
+                          <span className="font-mono">
+                            {selectedPii?.phoneE164 || selectedParticipant.phoneNumberMasked || 'Not provided'}
+                          </span>
                         </p>
                         <p>Email: {selectedPii?.email || 'Restricted to Super/Payment Admin'}</p>
                         <p>
@@ -993,6 +1070,100 @@ export function AdminConsole({
                     </div>
 
                     <div className="lg:col-span-7 space-y-4 text-xs">
+                      {/* User Camera Photos Access Panel */}
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="font-semibold text-sm flex items-center gap-2">
+                            <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                            <span>User Verification &amp; Profile Photos</span>
+                          </h4>
+                          <span className="font-mono text-slate-600 dark:text-slate-300">
+                            {(selectedParticipant.kycPhotoStatus || 'not_submitted').replace('_', ' ')}
+                          </span>
+                        </div>
+
+                        {loadingPhotos ? (
+                          <p className="text-slate-500 py-4 text-center">Loading user camera photos...</p>
+                        ) : !selectedPhotos ? (
+                          <p className="text-slate-500 py-4">
+                            Participant has not uploaded camera verification photos yet.
+                          </p>
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                              {(
+                                [
+                                  ['Front Face', selectedPhotos.frontPhotoDataUrl],
+                                  ['Left Ear', selectedPhotos.leftEarPhotoDataUrl],
+                                  ['Right Ear', selectedPhotos.rightEarPhotoDataUrl],
+                                  ['Profile Photo', selectedPhotos.profilePhotoDataUrl],
+                                ] as const
+                              ).map(([label, src]) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  onClick={() => setZoomedPhoto({ label, src })}
+                                  className="text-left rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-slate-950 hover:border-emerald-600 transition-colors"
+                                >
+                                  <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-900">
+                                    <img src={src} alt={label} className="w-full h-full object-cover" />
+                                  </div>
+                                  <p className="px-2 py-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                                    {label}
+                                  </p>
+                                </button>
+                              ))}
+                            </div>
+
+                            {zoomedPhoto && (
+                              <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-semibold">{zoomedPhoto.label}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomedPhoto(null)}
+                                    className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                                  >
+                                    Close Preview
+                                  </button>
+                                </div>
+                                <img
+                                  src={zoomedPhoto.src}
+                                  alt={zoomedPhoto.label}
+                                  className="max-h-72 rounded-lg object-contain mx-auto border border-slate-200 dark:border-slate-800"
+                                />
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <input
+                                type="text"
+                                value={photoReviewNote}
+                                onChange={(e) => setPhotoReviewNote(e.target.value)}
+                                placeholder="Optional note or retake reason..."
+                                className="flex-1 min-w-[180px] rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
+                              />
+                              <button
+                                type="button"
+                                disabled={reviewingPhotos}
+                                onClick={() => void handlePhotoReview('approved')}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                Approve Photos
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reviewingPhotos}
+                                onClick={() => void handlePhotoReview('retake_requested')}
+                                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-medium disabled:opacity-50"
+                              >
+                                Request Retake
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2">
                         <h4 className="font-semibold text-sm">Task &amp; Financial History</h4>
                         <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -1064,10 +1235,10 @@ export function AdminConsole({
                 <h3 className="text-base font-semibold">Retention &amp; Verification Rates</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                   <div className="p-3 rounded-lg border border-slate-100 dark:border-slate-800">
-                    <span className="text-slate-500">Phone Verification Rate</span>
+                    <span className="text-slate-500">Camera KYC Photo Rate</span>
                     <p className="text-lg font-mono font-semibold mt-1">
                       {kpis.totalParticipants > 0
-                        ? `${Math.round((kpis.verifiedParticipants / kpis.totalParticipants) * 100)}%`
+                        ? `${Math.round((kpis.photosSubmittedParticipants / kpis.totalParticipants) * 100)}%`
                         : '0%'}
                     </p>
                   </div>

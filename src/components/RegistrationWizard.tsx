@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { User } from 'firebase/auth';
-import { CheckCircle2, PhoneCall, Shield } from 'lucide-react';
-import { ETHIOPIAN_CITIES, normalizeEthiopianPhoneToE164 } from '../shared/ethiopia.ts';
-import { completePhoneVerification, registerPermanentParticipant } from '../services/platformService.ts';
+import { ETHIOPIAN_CITIES, normalizeCbeAccountNumber } from '../shared/ethiopia.ts';
+import { registerPermanentParticipant } from '../services/platformService.ts';
 import { Participant, PlatformSettings } from '../types/platform.ts';
+import { CameraPoseCapture, CapturedKycPhotosPayload } from './CameraPoseCapture.tsx';
+import { CapturedLocationPayload, LocationTrackerCard } from './LocationTrackerCard.tsx';
 import { useToast } from './ToastProvider.tsx';
 
 interface RegistrationWizardProps {
@@ -20,42 +21,48 @@ export function RegistrationWizard({
   onSignOut,
 }: RegistrationWizardProps) {
   const { pushToast } = useToast();
-  const [step, setStep] = useState<'consent' | 'profile' | 'verify'>('consent');
+  const [step, setStep] = useState<'consent' | 'profile' | 'camera'>('consent');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
 
   const [fullName, setFullName] = useState(user.displayName || '');
+  const [cbeAccountRaw, setCbeAccountRaw] = useState('');
+  const [phoneRaw, setPhoneRaw] = useState('');
   const [city, setCity] = useState<string>('Addis Ababa');
   const [telegramUserId, setTelegramUserId] = useState('');
   const [telegramUsername, setTelegramUsername] = useState('');
-  const [phoneRaw, setPhoneRaw] = useState('');
   const [referralCodeUsed, setReferralCodeUsed] = useState('');
+  const [capturedLocation, setCapturedLocation] = useState<CapturedLocationPayload | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
-  const [createdParticipant, setCreatedParticipant] = useState<Participant | null>(null);
 
-  const [challengeToken, setChallengeToken] = useState('');
-  const [devNotice, setDevNotice] = useState('');
-  const [devCodeHint, setDevCodeHint] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [verifyingPhone, setVerifyingPhone] = useState(false);
-
-  async function handleCreateProfile(e: React.FormEvent) {
+  function handleContinueToCamera(e: React.FormEvent) {
     e.preventDefault();
     if (!fullName.trim() || fullName.trim().length < 2) {
       pushToast({ type: 'error', title: 'Full legal name is required' });
       return;
     }
-    const e164 = normalizeEthiopianPhoneToE164(phoneRaw);
-    if (!e164) {
+    if (!normalizeCbeAccountNumber(cbeAccountRaw)) {
       pushToast({
         type: 'error',
-        title: 'Invalid Ethiopian mobile number',
-        description: 'Enter +2519XXXXXXXX, +2517XXXXXXXX, 09XXXXXXXX, or 07XXXXXXXX.',
+        title: 'Valid CBE account number required',
+        description: 'Enter your 10 to 16 digit Commercial Bank of Ethiopia (CBE) account number.',
       });
       return;
     }
+    const cleanTgId = telegramUserId.replace(/[^0-9]/g, '').trim();
+    if (!/^[0-9]{4,20}$/.test(cleanTgId)) {
+      pushToast({
+        type: 'error',
+        title: 'Valid Telegram User ID required',
+        description: 'Enter your 4 to 20 digit numeric Telegram ID.',
+      });
+      return;
+    }
+    setStep('camera');
+  }
 
+  async function handleFinishWithPhotos(photos: CapturedKycPhotosPayload) {
     setSubmitting(true);
     try {
       const participant = await registerPermanentParticipant({
@@ -65,21 +72,22 @@ export function RegistrationWizard({
         city,
         telegramUserId,
         telegramUsername,
-        phoneRaw: e164,
+        phoneRaw,
+        cbeAccountRaw,
+        location: capturedLocation
+          ? capturedLocation
+          : { lat: 0, lng: 0, accuracyMeters: 0, capturedAt: '', status: 'disabled' },
+        photos,
         referralCodeUsed,
         termsVersion: settings.termsVersion,
         privacyVersion: settings.privacyVersion,
       });
-      setCreatedParticipant(participant);
-      setStep('verify');
       pushToast({
         type: 'success',
         title: 'Permanent Profile Created',
-        description: `Assigned Participant ID ${participant.participantId}. Complete phone verification below.`,
+        description: `Assigned Participant ID ${participant.participantId}. Your profile & verification photos are saved.`,
       });
-
-      // Automatically request initial verification challenge
-      await requestOtp(e164);
+      onRegistered(participant);
     } catch (err) {
       pushToast({
         type: 'error',
@@ -88,77 +96,6 @@ export function RegistrationWizard({
       });
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function requestOtp(targetPhone?: string) {
-    setVerifyingPhone(true);
-    try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/verification/phone/request', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ phone: targetPhone || phoneRaw }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Could not issue verification challenge.');
-      }
-      setChallengeToken(data.challengeToken);
-      setDevNotice(data.notice || '');
-      setDevCodeHint(data.devCode || '');
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Verification request error',
-        description: err instanceof Error ? err.message : 'Request failed.',
-      });
-    } finally {
-      setVerifyingPhone(false);
-    }
-  }
-
-  async function confirmOtp(e: React.FormEvent) {
-    e.preventDefault();
-    if (!createdParticipant) return;
-    setVerifyingPhone(true);
-    try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/verification/phone/confirm', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ challengeToken, code: otpInput }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Verification code rejected.');
-      }
-
-      await completePhoneVerification(user.uid, data.phoneE164, data.mode);
-      pushToast({
-        type: 'success',
-        title: 'Phone Verified',
-        description: 'Your permanent KenFen-Tech account is ready.',
-      });
-      onRegistered({
-        ...createdParticipant,
-        phoneVerified: true,
-        phoneVerificationMode: data.mode,
-      });
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Verification failed',
-        description: err instanceof Error ? err.message : 'Invalid code.',
-      });
-    } finally {
-      setVerifyingPhone(false);
     }
   }
 
@@ -194,7 +131,7 @@ export function RegistrationWizard({
                   Terms &amp; Conditions ({settings.termsVersion})
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Each individual may maintain only one permanent KenFen-Tech participant account. Promotional tasks require genuine completion; duplicate proofs, automated manipulation, or self-referrals void eligibility. Rewards are denominated in Ethiopian Birr (ETB) and processed manually via Telebirr or CBE Birr upon verification.
+                  Each individual may maintain only one permanent KenFen-Tech participant account. Promotional tasks require genuine completion; duplicate proofs, automated manipulation, or self-referrals void eligibility. Rewards are denominated in Ethiopian Birr (ETB) and processed manually to your Commercial Bank of Ethiopia (CBE) or Telebirr payout account.
                 </p>
               </div>
 
@@ -203,7 +140,7 @@ export function RegistrationWizard({
                   Privacy Notice ({settings.privacyVersion})
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  We collect your full legal name, Ethiopian mobile number (stored in E.164 format inside an isolated private vault), city, Telegram User ID, and consent timestamps solely for participant verification, fraud prevention, and ETB payouts. Phone numbers are never included in public exports. You may request account deletion from your Profile at any time.
+                  We collect your full legal name, CBE bank account number, city, Telegram User ID, device location (when enabled), and live camera identity photos (face, left ear, right ear, and portrait) inside an isolated private vault accessible only to you and authorized KenFen-Tech staff for verification and ETB payouts. You may request account deletion from your Profile at any time.
                 </p>
               </div>
             </div>
@@ -248,14 +185,14 @@ export function RegistrationWizard({
                 onClick={() => setStep('profile')}
                 className="px-5 py-2.5 text-sm font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 transition-colors"
               >
-                Continue to Profile Details
+                Continue to Profile &amp; CBE Details
               </button>
             </div>
           </div>
         )}
 
         {step === 'profile' && (
-          <form onSubmit={handleCreateProfile} className="space-y-4">
+          <form onSubmit={handleContinueToCamera} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -275,16 +212,19 @@ export function RegistrationWizard({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Ethiopian Mobile Number (E.164 / Local) *
+                  CBE Bank Account Number *
                 </label>
                 <input
-                  type="tel"
+                  type="text"
                   required
-                  value={phoneRaw}
-                  onChange={(e) => setPhoneRaw(e.target.value)}
-                  placeholder="+251 911 234 567"
+                  value={cbeAccountRaw}
+                  onChange={(e) => setCbeAccountRaw(e.target.value.replace(/[^0-9\s\-]/g, ''))}
+                  placeholder="1000123456789"
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Commercial Bank of Ethiopia account for ETB payouts.
+                </p>
               </div>
 
               <div>
@@ -333,7 +273,20 @@ export function RegistrationWizard({
                 />
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Contact Phone (Optional, No Verification)
+                </label>
+                <input
+                  type="tel"
+                  value={phoneRaw}
+                  onChange={(e) => setPhoneRaw(e.target.value)}
+                  placeholder="+251 911 234 567"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Referral Code (Optional)
                 </label>
@@ -348,6 +301,15 @@ export function RegistrationWizard({
               </div>
             </div>
 
+            <LocationTrackerCard
+              initialLocation={capturedLocation}
+              autoCapture={true}
+              onLocationCaptured={(loc) => setCapturedLocation(loc)}
+              onLocationClosed={(status) =>
+                setCapturedLocation({ lat: 0, lng: 0, accuracyMeters: 0, capturedAt: '', status })
+              }
+            />
+
             <div className="flex items-center justify-between pt-3">
               <button
                 type="button"
@@ -358,87 +320,40 @@ export function RegistrationWizard({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
-                className="px-5 py-2.5 text-sm font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="px-5 py-2.5 text-sm font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
               >
-                {submitting ? 'Creating Permanent ID...' : 'Create Permanent Profile'}
+                Continue to Camera Verification
               </button>
             </div>
           </form>
         )}
 
-        {step === 'verify' && createdParticipant && (
-          <form onSubmit={confirmOtp} className="space-y-5">
-            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-              <div className="text-sm">
-                <p className="font-medium text-slate-900 dark:text-slate-100">
-                  Permanent ID Issued: <span className="font-mono">{createdParticipant.participantId}</span>
-                </p>
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  Now verify your mobile number ({createdParticipant.phoneNumberMasked}) to unlock payouts.
-                </p>
-              </div>
+        {step === 'camera' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 text-xs text-slate-600 dark:text-slate-400">
+              Please stand in front of your camera and capture your <strong className="text-slate-900 dark:text-slate-100">front face</strong>,{' '}
+              <strong className="text-slate-900 dark:text-slate-100">left ear</strong>,{' '}
+              <strong className="text-slate-900 dark:text-slate-100">right ear</strong>, and{' '}
+              <strong className="text-slate-900 dark:text-slate-100">profile portrait</strong>. These photos become your permanent profile and are accessible to KenFen-Tech admins for identity review.
             </div>
 
-            {devNotice && (
-              <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-4 space-y-2 text-xs text-amber-900 dark:text-amber-200">
-                <div className="flex items-center gap-2 font-semibold">
-                  <Shield className="w-4 h-4" />
-                  <span>Documented Development Verification Mode</span>
-                </div>
-                <p>{devNotice}</p>
-                {devCodeHint && (
-                  <p className="font-mono text-sm font-semibold">
-                    Development Challenge Code: {devCodeHint}
-                  </p>
-                )}
-              </div>
-            )}
+            <CameraPoseCapture
+              onSavePhotos={handleFinishWithPhotos}
+              saving={submitting}
+              submitLabel="Complete Registration & Save Photos"
+            />
 
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Enter 6-Digit Verification Code
-              </label>
-              <div className="flex items-center gap-3">
-                <input
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={otpInput}
-                  onChange={(e) => setOtpInput(e.target.value.replace(/[^0-9]/g, ''))}
-                  placeholder="6-digit code"
-                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="button"
-                  disabled={verifyingPhone}
-                  onClick={() => requestOtp()}
-                  className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  Re-issue Challenge
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center justify-start pt-1">
               <button
                 type="button"
-                onClick={() => onRegistered(createdParticipant)}
-                className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                disabled={submitting}
+                onClick={() => setStep('profile')}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
               >
-                Verify Later in Profile
-              </button>
-              <button
-                type="submit"
-                disabled={verifyingPhone || otpInput.length < 6}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
-              >
-                <PhoneCall className="w-4 h-4" />
-                <span>{verifyingPhone ? 'Verifying...' : 'Confirm Phone Verification'}</span>
+                Back to Details
               </button>
             </div>
-          </form>
+          </div>
         )}
       </div>
     </div>

@@ -1,13 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  Award,
   Bell,
   Bot,
-  CheckCircle2,
+  Camera,
   Copy,
   CreditCard,
-  ExternalLink,
   HelpCircle,
   LayoutDashboard,
   ListChecks,
@@ -21,18 +19,19 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { ETHIOPIAN_CITIES, formatEtbCents, parseEtbToCents } from '../shared/ethiopia.ts';
+import { ETHIOPIAN_CITIES, formatEtbCents, normalizeCbeAccountNumber, parseEtbToCents } from '../shared/ethiopia.ts';
 import {
   appealFraudAlert,
   appealRejectedSubmission,
-  completePhoneVerification,
   createSupportTicket,
   createWithdrawalRequest,
   fetchParticipantPortalData,
   formatTimestamp,
   markNotificationRead,
   requestAccountDeletion,
+  saveParticipantKycPhotos,
   submitTaskProof,
+  updateParticipantLocation,
   updateParticipantProfile,
 } from '../services/platformService.ts';
 import {
@@ -41,6 +40,7 @@ import {
   FraudAlert,
   NotificationItem,
   Participant,
+  ParticipantPhotos,
   ParticipantPrivatePii,
   PlatformSettings,
   ReferralRecord,
@@ -52,6 +52,8 @@ import {
   WithdrawalMethod,
   WithdrawalRequest,
 } from '../types/platform.ts';
+import { CameraPoseCapture, CapturedKycPhotosPayload } from './CameraPoseCapture.tsx';
+import { CapturedLocationPayload, LocationTrackerCard } from './LocationTrackerCard.tsx';
 import { TelegramBotSimulator } from './TelegramBotSimulator.tsx';
 import { useToast } from './ToastProvider.tsx';
 
@@ -121,6 +123,7 @@ export function ParticipantPortal({
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [fraudAlerts, setFraudAlerts] = useState<FraudAlert[]>([]);
   const [privatePii, setPrivatePii] = useState<ParticipantPrivatePii | null>(null);
+  const [photos, setPhotos] = useState<ParticipantPhotos | null>(null);
 
   // Task submission state
   const [categoryFilter, setCategoryFilter] = useState<'all' | TaskCategory>('all');
@@ -136,23 +139,19 @@ export function ParticipantPortal({
   const [appealText, setAppealText] = useState('');
 
   // Withdrawal state
-  const [wMethod, setWMethod] = useState<WithdrawalMethod>('telebirr');
+  const [wMethod, setWMethod] = useState<WithdrawalMethod>('cbe_birr');
   const [wAmountStr, setWAmountStr] = useState('');
   const [wAccountLabel, setWAccountLabel] = useState(participant.fullName);
   const [wAccountNumber, setWAccountNumber] = useState('');
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
 
-  // Profile edit & OTP verify state
+  // Profile edit & KYC photos state
   const [editName, setEditName] = useState(participant.fullName);
   const [editCity, setEditCity] = useState(participant.city);
   const [editTgUser, setEditTgUser] = useState(participant.telegramUsername);
+  const [editCbeAccount, setEditCbeAccount] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
-
-  const [otpPhone, setOtpPhone] = useState('');
-  const [otpChallenge, setOtpChallenge] = useState('');
-  const [otpHint, setOtpHint] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [savingPhotos, setSavingPhotos] = useState(false);
 
   // Support ticket state
   const [ticketSubject, setTicketSubject] = useState('');
@@ -177,6 +176,11 @@ export function ParticipantPortal({
       setTickets(data.tickets);
       setFraudAlerts(data.fraudAlerts);
       setPrivatePii(data.privatePii);
+      setPhotos(data.photos);
+      if (data.privatePii?.cbeAccountNumber) {
+        setEditCbeAccount(data.privatePii.cbeAccountNumber);
+        setWAccountNumber((prev) => prev || data.privatePii?.cbeAccountNumber || '');
+      }
     } catch (err) {
       pushToast({
         type: 'error',
@@ -343,16 +347,30 @@ export function ParticipantPortal({
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
+    if (editCbeAccount.trim() && !normalizeCbeAccountNumber(editCbeAccount)) {
+      pushToast({
+        type: 'error',
+        title: 'Invalid CBE account number',
+        description: 'Enter a valid 10 to 16 digit Commercial Bank of Ethiopia account number.',
+      });
+      return;
+    }
     setSavingProfile(true);
     try {
-      await updateParticipantProfile(participant.uid, {
-        fullName: editName,
-        city: editCity,
-        telegramUsername: editTgUser,
-        preferredLocale: locale,
-      });
+      await updateParticipantProfile(
+        participant.uid,
+        {
+          fullName: editName,
+          city: editCity,
+          telegramUsername: editTgUser,
+          preferredLocale: locale,
+          cbeAccountRaw: editCbeAccount,
+        },
+        privatePii,
+      );
       await onRefreshParticipant();
-      pushToast({ type: 'success', title: 'Profile updated' });
+      await loadData();
+      pushToast({ type: 'success', title: 'Profile & CBE account updated' });
     } catch (err) {
       pushToast({
         type: 'error',
@@ -364,58 +382,54 @@ export function ParticipantPortal({
     }
   }
 
-  async function handleRequestOtp() {
-    setVerifyingOtp(true);
-    try {
-      const token = await user.getIdToken();
-      const target = otpPhone || privatePii?.phoneE164 || '';
-      const res = await fetch('/api/verification/phone/request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ phone: target }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Challenge error');
-      setOtpChallenge(data.challengeToken);
-      setOtpHint(data.devCode ? `Development Mode (No SMS sent). Code: ${data.devCode}` : data.notice || '');
-      pushToast({ type: 'info', title: 'Verification challenge issued' });
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Phone verification error',
-        description: err instanceof Error ? err.message : 'Unable to request code.',
-      });
-    } finally {
-      setVerifyingOtp(false);
-    }
-  }
+  const handleLocationCaptured = useCallback(
+    async (loc: CapturedLocationPayload) => {
+      try {
+        await updateParticipantLocation(participant.uid, loc, privatePii);
+        await onRefreshParticipant();
+      } catch {
+        // Silent background sync when permission is open
+      }
+    },
+    [onRefreshParticipant, participant.uid, privatePii],
+  );
 
-  async function handleConfirmOtp(e: React.FormEvent) {
-    e.preventDefault();
-    setVerifyingOtp(true);
+  const handleLocationClosed = useCallback(
+    async (status: 'disabled' | 'unavailable') => {
+      if (participant.locationStatus === status) return;
+      try {
+        await updateParticipantLocation(
+          participant.uid,
+          { lat: 0, lng: 0, accuracyMeters: 0, capturedAt: '', status },
+          privatePii,
+        );
+        await onRefreshParticipant();
+      } catch {
+        // Best-effort status sync
+      }
+    },
+    [onRefreshParticipant, participant.locationStatus, participant.uid, privatePii],
+  );
+
+  async function handleSavePhotos(payload: CapturedKycPhotosPayload) {
+    setSavingPhotos(true);
     try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/verification/phone/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ challengeToken: otpChallenge, code: otpCode }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Invalid code');
-      await completePhoneVerification(participant.uid, data.phoneE164, data.mode);
+      await saveParticipantKycPhotos(participant.uid, payload);
       await onRefreshParticipant();
       await loadData();
-      setOtpChallenge('');
-      setOtpCode('');
-      pushToast({ type: 'success', title: 'Phone number verified' });
+      pushToast({
+        type: 'success',
+        title: 'Verification & Profile Photos Saved',
+        description: 'Your face, ear, and profile photos are now available for admin review.',
+      });
     } catch (err) {
       pushToast({
         type: 'error',
-        title: 'Verification failed',
-        description: err instanceof Error ? err.message : 'Invalid verification code.',
+        title: 'Failed to save photos',
+        description: err instanceof Error ? err.message : 'Please try capturing again.',
       });
     } finally {
-      setVerifyingOtp(false);
+      setSavingPhotos(false);
     }
   }
 
@@ -504,12 +518,25 @@ export function ParticipantPortal({
         </nav>
 
         <div className="mt-auto hidden lg:block p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-          <div className="text-xs space-y-1">
-            <p className="font-medium text-slate-900 dark:text-slate-100 truncate">{participant.fullName}</p>
-            <p className="font-mono text-slate-500 dark:text-slate-400">{participant.participantId}</p>
-            <p className="text-slate-500 dark:text-slate-400">
-              {participant.city} · {participant.phoneVerified ? 'Phone Verified' : 'Phone Unverified'}
-            </p>
+          <div className="flex items-center gap-3">
+            {photos?.profilePhotoDataUrl ? (
+              <img
+                src={photos.profilePhotoDataUrl}
+                alt={participant.fullName}
+                className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-xs font-semibold shrink-0">
+                {participant.fullName.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="text-xs space-y-0.5 min-w-0">
+              <p className="font-medium text-slate-900 dark:text-slate-100 truncate">{participant.fullName}</p>
+              <p className="font-mono text-slate-500 dark:text-slate-400 truncate">{participant.participantId}</p>
+              <p className="text-slate-500 dark:text-slate-400 truncate">
+                {participant.city} · CBE {participant.cbeAccountMasked || '—'}
+              </p>
+            </div>
           </div>
           {isAdmin && (
             <button
@@ -628,25 +655,71 @@ export function ParticipantPortal({
                 </div>
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-1">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Account Verification</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Profile &amp; Camera KYC</p>
                   <p className="text-lg font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    {participant.phoneVerified ? (
+                    {participant.kycPhotoStatus === 'approved' ? (
                       <>
                         <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                        <span>Verified</span>
+                        <span>Photos Approved</span>
+                      </>
+                    ) : participant.kycPhotoStatus === 'pending_review' ? (
+                      <>
+                        <Camera className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Photos Submitted</span>
                       </>
                     ) : (
                       <>
-                        <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                        <span>Unverified Phone</span>
+                        <Camera className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                        <span>
+                          {participant.kycPhotoStatus === 'retake_requested' ? 'Retake Requested' : 'Photos Needed'}
+                        </span>
                       </>
                     )}
                   </p>
                   <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    {participant.participantId} · {campaigns.filter((c) => c.status === 'published').length} active campaigns
+                    CBE {participant.cbeAccountMasked || 'Not set'} ·{' '}
+                    {participant.locationStatus === 'captured' ? 'Location Active' : 'Location Off'}
                   </p>
                 </div>
               </div>
+
+              {/* Automatic Device Location Check / Prompt */}
+              <LocationTrackerCard
+                initialLocation={
+                  privatePii?.locationCapturedAt
+                    ? {
+                        lat: privatePii.locationLat,
+                        lng: privatePii.locationLng,
+                        accuracyMeters: privatePii.locationAccuracyMeters,
+                        capturedAt: privatePii.locationCapturedAt,
+                        status: participant.locationStatus || 'captured',
+                      }
+                    : null
+                }
+                autoCapture={true}
+                onLocationCaptured={handleLocationCaptured}
+                onLocationClosed={handleLocationClosed}
+              />
+
+              {(participant.kycPhotoStatus === 'not_submitted' ||
+                participant.kycPhotoStatus === 'retake_requested' ||
+                !participant.kycPhotoStatus) && (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-amber-900 dark:text-amber-200 space-y-0.5">
+                    <p className="font-semibold">Camera Face &amp; Ear Photos Required</p>
+                    <p>
+                      Stand in front of your camera to capture your front face, left ear, right ear, and profile photo for admin review.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('profile')}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap"
+                  >
+                    Open Camera Capture
+                  </button>
+                </div>
+              )}
 
               {/* Active Campaigns + Notifications */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1171,14 +1244,10 @@ export function ParticipantPortal({
 
                   <button
                     type="submit"
-                    disabled={submittingWithdrawal || !participant.phoneVerified}
+                    disabled={submittingWithdrawal}
                     className="w-full py-2.5 text-sm font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
                   >
-                    {!participant.phoneVerified
-                      ? 'Verify Phone in Profile First'
-                      : submittingWithdrawal
-                        ? 'Submitting Request...'
-                        : 'Submit Withdrawal Request'}
+                    {submittingWithdrawal ? 'Submitting Request...' : 'Submit Withdrawal Request'}
                   </button>
                 </form>
 
@@ -1299,7 +1368,7 @@ export function ParticipantPortal({
                       KenFen-Tech Referral Program
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Earn {formatEtbCents(settings.referralRewardCents)} when an invited participant registers, verifies their Ethiopian mobile number, and qualifies. Self-referrals and duplicate loops are automatically blocked.
+                      Earn {formatEtbCents(settings.referralRewardCents)} when an invited participant registers their permanent profile and qualifies. Self-referrals and duplicate loops are automatically blocked.
                     </p>
                   </div>
                   <div className="font-mono text-sm font-semibold px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950">
@@ -1373,20 +1442,24 @@ export function ParticipantPortal({
                   onSubmit={handleSaveProfile}
                   className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
                 >
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    Permanent Participant Profile
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="flex items-center gap-4">
+                    {photos?.profilePhotoDataUrl ? (
+                      <img
+                        src={photos.profilePhotoDataUrl}
+                        alt={participant.fullName}
+                        className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-lg font-semibold shrink-0">
+                        {participant.fullName.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400">Permanent ID</span>
-                      <p className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                        {participant.participantId}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 dark:text-slate-400">Telegram ID</span>
-                      <p className="font-mono font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                        {participant.telegramUserId}
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                        Permanent Participant Profile
+                      </h3>
+                      <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        {participant.participantId} · TG {participant.telegramUserId}
                       </p>
                     </div>
                   </div>
@@ -1402,6 +1475,22 @@ export function ParticipantPortal({
                       onChange={(e) => setEditName(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      CBE Bank Account Number
+                    </label>
+                    <input
+                      type="text"
+                      value={editCbeAccount}
+                      onChange={(e) => setEditCbeAccount(e.target.value.replace(/[^0-9\s\-]/g, ''))}
+                      placeholder="1000123456789"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                    />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      Current masked record: <span className="font-mono">{participant.cbeAccountMasked || 'Not set'}</span>
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1443,65 +1532,46 @@ export function ParticipantPortal({
                   </button>
                 </form>
 
-                {/* Phone Verification Card */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      Phone Verification
-                    </h3>
-                    <span className="text-xs font-mono">
-                      {participant.phoneVerified ? 'Verified' : 'Unverified'}
+                {/* Device Location Status */}
+                <LocationTrackerCard
+                  initialLocation={
+                    privatePii?.locationCapturedAt
+                      ? {
+                          lat: privatePii.locationLat,
+                          lng: privatePii.locationLng,
+                          accuracyMeters: privatePii.locationAccuracyMeters,
+                          capturedAt: privatePii.locationCapturedAt,
+                          status: participant.locationStatus || 'captured',
+                        }
+                      : null
+                  }
+                  autoCapture={false}
+                  onLocationCaptured={handleLocationCaptured}
+                  onLocationClosed={handleLocationClosed}
+                />
+
+                {/* Multi-Angle Camera Verification & Profile Photos */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                        Camera Face, Ear &amp; Profile Photos
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Stand in front of your camera and capture your face, left ear, right ear, and portrait.
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                      {(participant.kycPhotoStatus || 'not_submitted').replace('_', ' ')}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Stored number: <span className="font-mono">{privatePii?.phoneE164 || participant.phoneNumberMasked}</span>
-                  </p>
 
-                  {!participant.phoneVerified && (
-                    <div className="space-y-3 pt-1">
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="tel"
-                          value={otpPhone}
-                          onChange={(e) => setOtpPhone(e.target.value)}
-                          placeholder={privatePii?.phoneE164 || '+251911234567'}
-                          className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-                        />
-                        <button
-                          type="button"
-                          disabled={verifyingOtp}
-                          onClick={() => void handleRequestOtp()}
-                          className="px-3 py-2 text-xs font-medium rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
-                        >
-                          Request Challenge
-                        </button>
-                      </div>
-                      {otpHint && (
-                        <p className="text-xs font-mono text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 p-2 rounded">
-                          {otpHint}
-                        </p>
-                      )}
-                      {otpChallenge && (
-                        <form onSubmit={handleConfirmOtp} className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            maxLength={6}
-                            value={otpCode}
-                            onChange={(e) => setOtpCode(e.target.value)}
-                            placeholder="6-digit code"
-                            className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-                          />
-                          <button
-                            type="submit"
-                            disabled={verifyingOtp}
-                            className="px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 text-white"
-                          >
-                            Confirm
-                          </button>
-                        </form>
-                      )}
-                    </div>
-                  )}
+                  <CameraPoseCapture
+                    initialPhotos={photos}
+                    onSavePhotos={handleSavePhotos}
+                    saving={savingPhotos}
+                    submitLabel="Save & Submit Photos for Admin Review"
+                  />
 
                   {privatePii && (
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 space-y-1">

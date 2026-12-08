@@ -68,6 +68,19 @@ export function maskAccountNumber(account: string): string {
 }
 
 /**
+ * Normalizes a Commercial Bank of Ethiopia (CBE) account number (typically 13 digits starting with 1000,
+ * accepting 10-16 digits after stripping spaces/hyphens). Returns null if invalid.
+ */
+export function normalizeCbeAccountNumber(raw: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const digits = raw.replace(/[\s\-]/g, '').trim();
+  if (!/^[0-9]{10,16}$/.test(digits)) {
+    return null;
+  }
+  return digits;
+}
+
+/**
  * Formats integer cents in Ethiopian Birr (ETB) without floating-point arithmetic drift.
  */
 export function formatEtbCents(cents: number, locale: 'en' | 'am' = 'en'): string {

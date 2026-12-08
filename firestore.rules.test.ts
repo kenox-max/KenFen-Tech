@@ -21,8 +21,10 @@ test('Dirty Dozen Rules Audit: firestore.rules enforces all 12 security invarian
   assert.doesNotMatch(participantOwnerAction1[1], /availableBalanceCents/);
   assert.doesNotMatch(participantOwnerAction1[1], /riskScore/);
 
-  // 5. PII isolation subcollection restricted to owner or super/payment admin
-  assert.match(rulesContent, /match \/private\/\{docId\}[\s\S]*?isOwner\(uid\) \|\| isSuperAdmin\(\) \|\| isPaymentAdmin\(\)/);
+  // 5. PII & user photo isolation subcollection restricted properly
+  assert.match(rulesContent, /match \/private\/\{docId\}[\s\S]*?docId == 'contact' && \(isOwner\(uid\) \|\| isSuperAdmin\(\) \|\| isPaymentAdmin\(\)\)/);
+  assert.match(rulesContent, /match \/private\/\{docId\}[\s\S]*?docId == 'photos' && \(isOwner\(uid\) \|\| isAnyAdmin\(\)\)/);
+  assert.match(rulesContent, /function isValidParticipantPhotos\(data\)/);
 
   // 6. Self-referral loop blocked
   assert.match(rulesContent, /data\.referrerUid != data\.referredUid/);

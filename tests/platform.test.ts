@@ -4,6 +4,7 @@ import {
   formatEtbCents,
   maskAccountNumber,
   maskPhoneNumber,
+  normalizeCbeAccountNumber,
   normalizeEthiopianPhoneToE164,
   parseEtbToCents,
 } from '../src/shared/ethiopia.ts';
@@ -20,6 +21,10 @@ test('Ethiopian E.164 phone normalization validates Ethio Telecom and Safaricom 
   assert.equal(normalizeEthiopianPhoneToE164('12345'), null);
   assert.equal(maskPhoneNumber('+251911234567'), '+25191 •••• 567');
   assert.equal(maskAccountNumber('1000456789'), '•••• 6789');
+  assert.equal(normalizeCbeAccountNumber('1000 1234 56789'), '1000123456789');
+  assert.equal(normalizeCbeAccountNumber('1000-123456-789'), '1000123456789');
+  assert.equal(normalizeCbeAccountNumber('12345'), null);
+  assert.equal(normalizeCbeAccountNumber('1000ABC456789'), null);
 });
 
 test('ETB currency formatting and parsing operate strictly in integer cents', () => {
@@ -124,18 +129,29 @@ test('Telegram bot registration flow handles consent, profile steps, and idempot
     },
     appUrl,
   );
-  assert.equal(cityRes.session?.step, 'awaiting_phone');
+  assert.equal(cityRes.session?.step, 'awaiting_cbe');
 
-  // Phone completion
-  const phoneRes = processTelegramUpdate(
+  // Invalid CBE account stays on awaiting_cbe
+  const badCbeRes = processTelegramUpdate(
     {
       update_id: 1005,
-      message: { message_id: 3, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: '0911223344' },
+      message: { message_id: 3, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: 'invalid-cbe' },
     },
     appUrl,
   );
-  assert.equal(phoneRes.session?.step, 'registered');
-  assert.ok(phoneRes.session?.participantId?.startsWith('KF-ET-'));
+  assert.equal(badCbeRes.session?.step, 'awaiting_cbe');
+
+  // CBE account completion
+  const cbeRes = processTelegramUpdate(
+    {
+      update_id: 1006,
+      message: { message_id: 4, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: '1000 1234 56789' },
+    },
+    appUrl,
+  );
+  assert.equal(cbeRes.session?.step, 'registered');
+  assert.equal(cbeRes.session?.cbeAccountNumber, '1000123456789');
+  assert.ok(cbeRes.session?.participantId?.startsWith('KF-ET-'));
 });
 
 test('Telegram webhook secret header verification validates secret when configured', () => {
@@ -183,7 +199,7 @@ test('Activity classification and privacy-safe CSV export omit PII', () => {
       city: 'Addis Ababa',
       telegramUsername: 'abebe',
       accountStatus: 'active',
-      phoneVerified: true,
+      kycPhotoStatus: 'approved',
       tasksCompletedCount: 6,
       challengesJoinedCount: 2,
       lifetimeEarningsCents: 30000,
@@ -203,7 +219,7 @@ test('Activity classification and privacy-safe CSV export omit PII', () => {
       city: 'Adama',
       telegramUsername: 'sara',
       accountStatus: 'active',
-      phoneVerified: true,
+      kycPhotoStatus: 'pending_review',
       tasksCompletedCount: 1,
       challengesJoinedCount: 1,
       lifetimeEarningsCents: 5000,
@@ -222,7 +238,7 @@ test('Activity classification and privacy-safe CSV export omit PII', () => {
       city: 'Addis Ababa',
       accountStatus: 'active',
       activityStatus: 'highly_active',
-      phoneVerified: true,
+      kycPhotoStatus: 'approved',
       challengesJoinedCount: 2,
       tasksCompletedCount: 6,
       lifetimeEarningsEtb: '300.00',

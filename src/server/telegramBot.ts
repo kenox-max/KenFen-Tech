@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { ETHIOPIAN_CITIES, formatEtbCents, normalizeEthiopianPhoneToE164 } from '../shared/ethiopia.ts';
+import { ETHIOPIAN_CITIES, formatEtbCents, maskAccountNumber, normalizeCbeAccountNumber } from '../shared/ethiopia.ts';
 import type { InlineKeyboardButton } from '../types/platform.ts';
 export type { InlineKeyboardButton };
 
@@ -48,13 +48,13 @@ interface BotSessionState {
     | 'awaiting_consent'
     | 'awaiting_full_name'
     | 'awaiting_city'
-    | 'awaiting_phone'
+    | 'awaiting_cbe'
     | 'registered';
   termsAccepted?: boolean;
   privacyAccepted?: boolean;
   fullName?: string;
   city?: string;
-  phoneE164?: string;
+  cbeAccountNumber?: string;
   referralCodeUsed?: string;
   participantId?: string;
   telegramUsername?: string;
@@ -257,11 +257,11 @@ export function processTelegramUpdate(
     } else if (data.startsWith('city:')) {
       const city = data.slice(5);
       session.city = city;
-      session.step = 'awaiting_phone';
+      session.step = 'awaiting_cbe';
       replies.push({
         chatId,
         text:
-          `City set to ${city}.\n\nStep 3 of 3: Please send your Ethiopian phone number in E.164 or local format (e.g. +251911234567 or 0911234567).`,
+          `City set to ${city}.\n\nStep 3 of 3: Please send your Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits, e.g. 1000123456789).`,
       });
     } else if (data.startsWith('cmd:')) {
       const command = data.slice(4);
@@ -305,25 +305,25 @@ export function processTelegramUpdate(
 
       if (session.step === 'awaiting_city') {
         session.city = text.slice(0, 60);
-        session.step = 'awaiting_phone';
+        session.step = 'awaiting_cbe';
         replies.push({
           chatId,
           text:
-            `City set to ${session.city}.\n\nStep 3 of 3: Please enter your Ethiopian mobile number (e.g. +251911234567 or 0911234567).`,
+            `City set to ${session.city}.\n\nStep 3 of 3: Please enter your Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits, e.g. 1000123456789).`,
         });
         return { deduplicated: false, replies, session };
       }
 
-      if (session.step === 'awaiting_phone') {
-        const e164 = normalizeEthiopianPhoneToE164(text);
-        if (!e164) {
+      if (session.step === 'awaiting_cbe') {
+        const cbeAccount = normalizeCbeAccountNumber(text);
+        if (!cbeAccount) {
           replies.push({
             chatId,
-            text: 'Invalid Ethiopian mobile number. Please enter a number starting with +2519, +2517, 09, or 07.',
+            text: 'Invalid CBE account number. Please enter 10 to 16 digits (for example: 1000123456789).',
           });
           return { deduplicated: false, replies, session };
         }
-        session.phoneE164 = e164;
+        session.cbeAccountNumber = cbeAccount;
         session.participantId = `KF-ET-${String(userId).slice(-6).padStart(6, '0')}`;
         session.step = 'registered';
         replies.push({
@@ -333,8 +333,8 @@ export function processTelegramUpdate(
             `Participant ID: ${session.participantId}\n` +
             `Name: ${session.fullName}\n` +
             `City: ${session.city}\n` +
-            `Phone: ${e164} (Complete verification in the Web Portal)\n\n` +
-            `Sign in to the KenFen-Tech Web Portal to verify your phone, browse ETB tasks, and track withdrawals.`,
+            `CBE Account: ${maskAccountNumber(cbeAccount)}\n\n` +
+            `Sign in to the KenFen-Tech Web Portal to share your device Location, complete your camera face/ear/profile photo check, browse ETB tasks, and track withdrawals.`,
           replyMarkup: { inline_keyboard: buildMainMenuKeyboard(appUrl) },
         });
         return { deduplicated: false, replies, session };
@@ -390,7 +390,7 @@ function handleCommand(
             `KenFen-Tech connects Ethiopia's tech community with verified promotional challenges and real Ethiopian Birr (ETB) rewards.\n\n` +
             `Before registering your permanent participant account:\n` +
             `1. Terms & Conditions (v2026.1): One permanent profile per person; fraudulent proofs or self-referrals forfeit rewards.\n` +
-            `2. Privacy Notice (v2026.1): Your phone number and consent history are stored privately and never exposed in public analytics.\n\n` +
+            `2. Privacy Notice (v2026.1): Your CBE payout account, location, verification photos, and consent history are stored privately and never exposed in public analytics.\n\n` +
             `Do you accept both the Terms & Conditions and Privacy Notice?`,
           replyMarkup: {
             inline_keyboard: [
@@ -435,7 +435,7 @@ function handleCommand(
             `Name: ${session.fullName}\n` +
             `City: ${session.city}\n` +
             `Telegram ID: ${userId}\n` +
-            `Phone: ${session.phoneE164}`,
+            `CBE Account: ${session.cbeAccountNumber ? maskAccountNumber(session.cbeAccountNumber) : 'Not set'}`,
           replyMarkup: { inline_keyboard: buildMainMenuKeyboard(appUrl) },
         },
       ];
@@ -474,7 +474,7 @@ function handleCommand(
           chatId,
           text:
             `Withdrawals (Telebirr & CBE Birr)\n\n` +
-            `To protect your financial security, withdrawal requests require a verified phone number and are submitted inside the authenticated Web Portal.`,
+            `To protect your financial security, withdrawal requests are linked to your CBE account and submitted inside the authenticated Web Portal.`,
           replyMarkup: {
             inline_keyboard: [[{ text: 'Request Withdrawal', url: appUrl }]],
           },
@@ -501,7 +501,7 @@ function handleCommand(
           text:
             `Your KenFen-Tech Referral Link:\n` +
             `https://t.me/${botUser}?start=${code}\n\n` +
-            `Share with friends in Ethiopia. Rewards are credited once referred participants verify their phone and qualify.`,
+            `Share with friends in Ethiopia. Rewards are credited once referred participants register their permanent profile and complete qualifying tasks.`,
         },
       ];
     }

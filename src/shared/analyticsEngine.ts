@@ -18,7 +18,7 @@ export interface ActivityComputableParticipant {
   city: string;
   telegramUsername: string;
   accountStatus: string;
-  phoneVerified: boolean;
+  kycPhotoStatus: string;
   tasksCompletedCount: number;
   challengesJoinedCount: number;
   lifetimeEarningsCents: number;
@@ -76,7 +76,7 @@ export function buildPrivacySafeAnalyticsCsv(
     city: string;
     accountStatus: string;
     activityStatus: string;
-    phoneVerified: boolean;
+    kycPhotoStatus: string;
     challengesJoinedCount: number;
     tasksCompletedCount: number;
     lifetimeEarningsEtb: string;
@@ -88,7 +88,7 @@ export function buildPrivacySafeAnalyticsCsv(
     'City',
     'Account Status',
     'Activity Tier',
-    'Phone Verified',
+    'Photo KYC',
     'Challenges Joined',
     'Tasks Completed',
     'Lifetime Earnings (ETB)',
@@ -103,7 +103,7 @@ export function buildPrivacySafeAnalyticsCsv(
         r.city,
         r.accountStatus,
         r.activityStatus,
-        r.phoneVerified ? 'Yes' : 'No',
+        r.kycPhotoStatus,
         r.challengesJoinedCount,
         r.tasksCompletedCount,
         r.lifetimeEarningsEtb,

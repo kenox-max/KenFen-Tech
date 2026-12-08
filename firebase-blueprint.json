@@ -1,0 +1,431 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized KenFen-Tech staff account with role-based permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["super_admin", "task_reviewer", "payment_manager", "community_manager"] },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Participant": {
+      "title": "Participant",
+      "description": "Permanent KenFen-Tech participant account spanning all current and future challenges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantId": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^KF-ET-[A-Z0-9]{4,10}$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "telegramUserId": { "type": "string", "maxLength": 40 },
+        "telegramUsername": { "type": "string", "maxLength": 64 },
+        "phoneNumberMasked": { "type": "string", "maxLength": 24 },
+        "phoneVerified": { "type": "boolean" },
+        "phoneVerificationMode": { "type": "string", "enum": ["unverified", "development_otp", "sms_provider"] },
+        "accountStatus": { "type": "string", "enum": ["active", "flagged", "suspended", "banned", "deletion_requested"] },
+        "activityStatus": { "type": "string", "enum": ["new", "active", "highly_active", "inactive", "dormant", "suspended"] },
+        "riskScore": { "type": "integer" },
+        "riskLevel": { "type": "string", "enum": ["low", "medium", "high"] },
+        "referralCode": { "type": "string", "minLength": 6, "maxLength": 16, "pattern": "^KF[A-Z0-9]{4,12}$" },
+        "referredByUid": { "type": "string", "maxLength": 128 },
+        "availableBalanceCents": { "type": "integer" },
+        "pendingBalanceCents": { "type": "integer" },
+        "lifetimeEarningsCents": { "type": "integer" },
+        "challengesJoinedCount": { "type": "integer" },
+        "tasksCompletedCount": { "type": "integer" },
+        "preferredLocale": { "type": "string", "enum": ["en", "am"] },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "participantId", "fullName", "city", "telegramUserId", "telegramUsername",
+        "phoneNumberMasked", "phoneVerified", "phoneVerificationMode", "accountStatus",
+        "activityStatus", "riskScore", "riskLevel", "referralCode", "referredByUid",
+        "availableBalanceCents", "pendingBalanceCents", "lifetimeEarningsCents",
+        "challengesJoinedCount", "tasksCompletedCount", "preferredLocale",
+        "lastActivityAt", "createdAt", "updatedAt"
+      ]
+    },
+    "ParticipantPrivatePii": {
+      "title": "ParticipantPrivatePii",
+      "description": "Isolated PII, phone E.164, legal consents, and internal moderation notes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phoneE164": { "type": "string", "maxLength": 16 },
+        "email": { "type": "string", "maxLength": 160 },
+        "termsVersion": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "privacyVersion": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "privacyAcceptedAt": { "type": "string", "format": "date-time" },
+        "deletionRequestedAt": { "type": "string", "maxLength": 40 },
+        "moderationNotes": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "phoneE164", "email", "termsVersion", "termsAcceptedAt",
+        "privacyVersion", "privacyAcceptedAt", "deletionRequestedAt", "moderationNotes", "updatedAt"
+      ]
+    },
+    "TelegramIndex": {
+      "title": "TelegramIndex",
+      "description": "Uniqueness lock mapping Telegram user ID to participant UID.",
+      "type": "object",
+      "properties": {
+        "telegramUserId": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^[0-9]{4,20}$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["telegramUserId", "uid", "createdAt"]
+    },
+    "ReferralCodeIndex": {
+      "title": "ReferralCodeIndex",
+      "description": "Lookup index mapping referral code to referrer UID.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 16, "pattern": "^KF[A-Z0-9]{4,12}$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "uid", "createdAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Promotional campaign or community challenge managed by KenFen-Tech.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["draft", "published", "paused", "ended", "archived"] },
+        "targetAudience": { "type": "string", "maxLength": 120 },
+        "targetCity": { "type": "string", "maxLength": 60 },
+        "budgetCents": { "type": "integer" },
+        "allocatedCents": { "type": "integer" },
+        "participantsCount": { "type": "integer" },
+        "goals": { "type": "string", "maxLength": 500 },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "description", "status", "targetAudience", "targetCity",
+        "budgetCents", "allocatedCents", "participantsCount", "goals",
+        "startDate", "endDate", "createdByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Promotional task linked to a campaign with ETB reward and verification method.",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["telegram_channel", "telegram_group", "social_promotion", "content_sharing", "referral", "survey", "special_challenge"] },
+        "rewardCents": { "type": "integer" },
+        "verificationMethod": { "type": "string", "enum": ["telegram_membership", "manual_proof", "automated_hook"] },
+        "telegramChannelUsername": { "type": "string", "maxLength": 80 },
+        "submissionRequirements": { "type": "string", "maxLength": 500 },
+        "maxParticipants": { "type": "integer" },
+        "maxPerParticipant": { "type": "integer" },
+        "completionsCount": { "type": "integer" },
+        "budgetCents": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "paused", "closed"] },
+        "startDate": { "type": "string", "maxLength": 32 },
+        "endDate": { "type": "string", "maxLength": 32 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "campaignId", "title", "description", "instructions", "category", "rewardCents",
+        "verificationMethod", "telegramChannelUsername", "submissionRequirements",
+        "maxParticipants", "maxPerParticipant", "completionsCount", "budgetCents",
+        "status", "startDate", "endDate", "createdByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "TaskSubmission": {
+      "title": "TaskSubmission",
+      "description": "Participant task proof submission, review outcome, and appeal record.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "taskTitle": { "type": "string", "maxLength": 120 },
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantId": { "type": "string", "maxLength": 20 },
+        "participantName": { "type": "string", "maxLength": 100 },
+        "proofType": { "type": "string", "enum": ["telegram_check", "screenshot_url", "link", "text"] },
+        "proofValue": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "proofHash": { "type": "string", "maxLength": 128 },
+        "verificationMethod": { "type": "string", "enum": ["telegram_membership", "manual_proof", "automated_hook"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "appealed"] },
+        "rewardCents": { "type": "integer" },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 100 },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "appealMessage": { "type": "string", "maxLength": 500 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "taskId", "taskTitle", "campaignId", "participantUid", "participantId", "participantName",
+        "proofType", "proofValue", "proofHash", "verificationMethod", "status", "rewardCents",
+        "reviewedByUid", "reviewedByName", "rejectionReason", "appealMessage", "submittedAt", "updatedAt"
+      ]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable financial ledger record in integer ETB cents.",
+      "type": "object",
+      "properties": {
+        "txRef": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["task_reward", "referral_bonus", "withdrawal_hold", "withdrawal_refund", "admin_adjustment"] },
+        "direction": { "type": "string", "enum": ["credit", "debit"] },
+        "amountCents": { "type": "integer" },
+        "balanceAfterCents": { "type": "integer" },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "txRef", "participantUid", "type", "direction", "amountCents",
+        "balanceAfterCents", "referenceId", "description", "createdByUid", "createdAt"
+      ]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Manual ETB withdrawal request via Telebirr or CBE Birr.",
+      "type": "object",
+      "properties": {
+        "withdrawalRef": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantId": { "type": "string", "maxLength": 20 },
+        "participantName": { "type": "string", "maxLength": 100 },
+        "amountCents": { "type": "integer" },
+        "method": { "type": "string", "enum": ["telebirr", "cbe_birr"] },
+        "accountLabel": { "type": "string", "maxLength": 80 },
+        "accountNumberMasked": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "approved", "paid", "rejected"] },
+        "paymentReference": { "type": "string", "maxLength": 80 },
+        "actualPaymentDate": { "type": "string", "maxLength": 32 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "processedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "withdrawalRef", "participantUid", "participantId", "participantName",
+        "amountCents", "method", "accountLabel", "accountNumberMasked", "status",
+        "paymentReference", "actualPaymentDate", "rejectionReason", "processedByUid",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Participant referral tracking and verification status.",
+      "type": "object",
+      "properties": {
+        "referrerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referredUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referredName": { "type": "string", "maxLength": 100 },
+        "referralCode": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["pending_verification", "qualified", "rewarded", "rejected"] },
+        "rewardCents": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referrerUid", "referredUid", "referredName", "referralCode", "status", "rewardCents", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification for tasks, rewards, withdrawals, and announcements.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["challenge", "task", "reward", "withdrawal", "verification", "announcement"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 600 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "category", "title", "message", "read", "createdAt"]
+    },
+    "FraudAlert": {
+      "title": "FraudAlert",
+      "description": "Explainable anti-fraud risk alert requiring human review.",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantId": { "type": "string", "maxLength": 20 },
+        "participantName": { "type": "string", "maxLength": 100 },
+        "score": { "type": "integer" },
+        "riskLevel": { "type": "string", "enum": ["low", "medium", "high"] },
+        "indicators": { "type": "array" },
+        "evidence": { "type": "string", "maxLength": 1000 },
+        "recommendedAction": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved", "dismissed"] },
+        "appealNote": { "type": "string", "maxLength": 500 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "participantUid", "participantId", "participantName", "score", "riskLevel",
+        "indicators", "evidence", "recommendedAction", "status", "appealNote",
+        "reviewedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Chronological participant activity timeline entry.",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 48 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUid", "eventType", "summary", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable administrative audit record.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 48 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "targetType", "targetId", "reason", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Participant support and dispute request.",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantName": { "type": "string", "maxLength": 100 },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUid", "participantName", "subject", "message", "status", "adminReply", "createdAt", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Configurable platform thresholds for withdrawals, referrals, activity, and risk scoring.",
+      "type": "object",
+      "properties": {
+        "minWithdrawalCents": { "type": "integer" },
+        "withdrawalHoldHours": { "type": "integer" },
+        "referralRewardCents": { "type": "integer" },
+        "maxReferralsPerUser": { "type": "integer" },
+        "activeDaysThreshold": { "type": "integer" },
+        "highlyActiveTasksThreshold": { "type": "integer" },
+        "dormantDaysThreshold": { "type": "integer" },
+        "riskMediumThreshold": { "type": "integer" },
+        "riskHighThreshold": { "type": "integer" },
+        "termsVersion": { "type": "string", "maxLength": 24 },
+        "privacyVersion": { "type": "string", "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "minWithdrawalCents", "withdrawalHoldHours", "referralRewardCents", "maxReferralsPerUser",
+        "activeDaysThreshold", "highlyActiveTasksThreshold", "dormantDaysThreshold",
+        "riskMediumThreshold", "riskHighThreshold", "termsVersion", "privacyVersion", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin staff roles and permissions."
+    },
+    "/participants/{uid}": {
+      "schema": { "$ref": "#/entities/Participant" },
+      "description": "Permanent participant profiles and non-PII financial/activity metrics."
+    },
+    "/participants/{uid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/ParticipantPrivatePii" },
+      "description": "Isolated PII, phone E.164, consent records, and moderation notes."
+    },
+    "/telegramIndex/{telegramUserId}": {
+      "schema": { "$ref": "#/entities/TelegramIndex" },
+      "description": "Unique index enforcing one participant per Telegram user ID."
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCodeIndex" },
+      "description": "Unique referral code mapping."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Promotional campaigns and challenges."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Campaign tasks with ETB reward amounts and verification config."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/TaskSubmission" },
+      "description": "Participant task submissions and review records."
+    },
+    "/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable financial transaction ledger."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Telebirr and CBE Birr withdrawal requests."
+    },
+    "/referrals/{referralId}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Referral tracking and verification."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User notifications."
+    },
+    "/fraudAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/FraudAlert" },
+      "description": "Anti-fraud risk alerts and review statuses."
+    },
+    "/activityEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Chronological participant activity timeline."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable audit logs of all admin actions."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Participant support tickets and appeals."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Platform configuration settings."
+    }
+  }
+}

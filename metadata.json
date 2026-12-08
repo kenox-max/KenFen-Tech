@@ -1,0 +1,6 @@
+{
+  "name": "KenFen-Tech Reward & Community Platform",
+  "description": "Promotional task, Ethiopian Birr reward ledger, Telegram bot workflow, community CRM, anti-fraud, and analytics platform for KenFen-Tech.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

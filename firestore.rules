@@ -1,0 +1,832 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Helper Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'lako65582@gmail.com';
+    }
+
+    function adminDocExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaffAdmin() {
+      return isVerifiedUser() && adminDocExists() && adminDoc().status == 'active';
+    }
+
+    function isAnyAdmin() {
+      return isBootstrappedSuperAdmin() || isActiveStaffAdmin();
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (isActiveStaffAdmin() && adminDoc().role == 'super_admin');
+    }
+
+    function isTaskAdmin() {
+      return isSuperAdmin() || (isActiveStaffAdmin() && adminDoc().role == 'task_reviewer');
+    }
+
+    function isPaymentAdmin() {
+      return isSuperAdmin() || (isActiveStaffAdmin() && adminDoc().role == 'payment_manager');
+    }
+
+    function isCommunityAdmin() {
+      return isSuperAdmin() || (isActiveStaffAdmin() && adminDoc().role == 'community_manager');
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
+        && data.role in ['super_admin', 'task_reviewer', 'payment_manager', 'community_manager']
+        && data.status in ['active', 'disabled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data) {
+      return data.keys().hasAll([
+          'uid', 'participantId', 'fullName', 'city', 'telegramUserId', 'telegramUsername',
+          'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode', 'accountStatus',
+          'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
+          'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
+          'challengesJoinedCount', 'tasksCompletedCount', 'preferredLocale',
+          'lastActivityAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'participantId', 'fullName', 'city', 'telegramUserId', 'telegramUsername',
+          'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode', 'accountStatus',
+          'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
+          'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
+          'challengesJoinedCount', 'tasksCompletedCount', 'preferredLocale',
+          'lastActivityAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.participantId is string && data.participantId.size() >= 8 && data.participantId.size() <= 20 && data.participantId.matches('^KF-ET-[A-Z0-9]{4,10}$')
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 60
+        && data.telegramUserId is string && data.telegramUserId.size() <= 40
+        && data.telegramUsername is string && data.telegramUsername.size() <= 64
+        && data.phoneNumberMasked is string && data.phoneNumberMasked.size() <= 24
+        && data.phoneVerified is bool
+        && data.phoneVerificationMode in ['unverified', 'development_otp', 'sms_provider']
+        && data.accountStatus in ['active', 'flagged', 'suspended', 'banned', 'deletion_requested']
+        && data.activityStatus in ['new', 'active', 'highly_active', 'inactive', 'dormant', 'suspended']
+        && data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100
+        && data.riskLevel in ['low', 'medium', 'high']
+        && data.referralCode is string && data.referralCode.size() >= 6 && data.referralCode.size() <= 16 && data.referralCode.matches('^KF[A-Z0-9]{4,12}$')
+        && data.referredByUid is string && data.referredByUid.size() <= 128
+        && data.availableBalanceCents is int && data.availableBalanceCents >= 0
+        && data.pendingBalanceCents is int && data.pendingBalanceCents >= 0
+        && data.lifetimeEarningsCents is int && data.lifetimeEarningsCents >= 0
+        && data.challengesJoinedCount is int && data.challengesJoinedCount >= 0
+        && data.tasksCompletedCount is int && data.tasksCompletedCount >= 0
+        && data.preferredLocale in ['en', 'am']
+        && data.lastActivityAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipantPrivatePii(data) {
+      return data.keys().hasAll([
+          'uid', 'phoneE164', 'email', 'termsVersion', 'termsAcceptedAt',
+          'privacyVersion', 'privacyAcceptedAt', 'deletionRequestedAt', 'moderationNotes', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'phoneE164', 'email', 'termsVersion', 'termsAcceptedAt',
+          'privacyVersion', 'privacyAcceptedAt', 'deletionRequestedAt', 'moderationNotes', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.phoneE164 is string && data.phoneE164.size() <= 16
+        && data.email is string && data.email.size() <= 160
+        && data.termsVersion is string && data.termsVersion.size() >= 1 && data.termsVersion.size() <= 24
+        && data.termsAcceptedAt is timestamp
+        && data.privacyVersion is string && data.privacyVersion.size() >= 1 && data.privacyVersion.size() <= 24
+        && data.privacyAcceptedAt is timestamp
+        && data.deletionRequestedAt is string && data.deletionRequestedAt.size() <= 40
+        && data.moderationNotes is string && data.moderationNotes.size() <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTelegramIndex(data) {
+      return data.keys().hasAll(['telegramUserId', 'uid', 'createdAt'])
+        && data.keys().hasOnly(['telegramUserId', 'uid', 'createdAt'])
+        && data.telegramUserId is string && data.telegramUserId.size() >= 4 && data.telegramUserId.size() <= 20 && data.telegramUserId.matches('^[0-9]{4,20}$')
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReferralCodeIndex(data) {
+      return data.keys().hasAll(['code', 'uid', 'createdAt'])
+        && data.keys().hasOnly(['code', 'uid', 'createdAt'])
+        && data.code is string && data.code.size() >= 6 && data.code.size() <= 16 && data.code.matches('^KF[A-Z0-9]{4,12}$')
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'status', 'targetAudience', 'targetCity',
+          'budgetCents', 'allocatedCents', 'participantsCount', 'goals',
+          'startDate', 'endDate', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'status', 'targetAudience', 'targetCity',
+          'budgetCents', 'allocatedCents', 'participantsCount', 'goals',
+          'startDate', 'endDate', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 1500
+        && data.status in ['draft', 'published', 'paused', 'ended', 'archived']
+        && data.targetAudience is string && data.targetAudience.size() <= 120
+        && data.targetCity is string && data.targetCity.size() <= 60
+        && data.budgetCents is int && data.budgetCents >= 0
+        && data.allocatedCents is int && data.allocatedCents >= 0
+        && data.participantsCount is int && data.participantsCount >= 0
+        && data.goals is string && data.goals.size() <= 500
+        && data.startDate is string && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() <= 32
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'campaignId', 'title', 'description', 'instructions', 'category', 'rewardCents',
+          'verificationMethod', 'telegramChannelUsername', 'submissionRequirements',
+          'maxParticipants', 'maxPerParticipant', 'completionsCount', 'budgetCents',
+          'status', 'startDate', 'endDate', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'campaignId', 'title', 'description', 'instructions', 'category', 'rewardCents',
+          'verificationMethod', 'telegramChannelUsername', 'submissionRequirements',
+          'maxParticipants', 'maxPerParticipant', 'completionsCount', 'budgetCents',
+          'status', 'startDate', 'endDate', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.campaignId)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 1500
+        && data.instructions is string && data.instructions.size() <= 2000
+        && data.category in ['telegram_channel', 'telegram_group', 'social_promotion', 'content_sharing', 'referral', 'survey', 'special_challenge']
+        && data.rewardCents is int && data.rewardCents >= 0
+        && data.verificationMethod in ['telegram_membership', 'manual_proof', 'automated_hook']
+        && data.telegramChannelUsername is string && data.telegramChannelUsername.size() <= 80
+        && data.submissionRequirements is string && data.submissionRequirements.size() <= 500
+        && data.maxParticipants is int && data.maxParticipants >= 1
+        && data.maxPerParticipant is int && data.maxPerParticipant >= 1
+        && data.completionsCount is int && data.completionsCount >= 0
+        && data.budgetCents is int && data.budgetCents >= 0
+        && data.status in ['active', 'paused', 'closed']
+        && data.startDate is string && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() <= 32
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'taskId', 'taskTitle', 'campaignId', 'participantUid', 'participantId', 'participantName',
+          'proofType', 'proofValue', 'proofHash', 'verificationMethod', 'status', 'rewardCents',
+          'reviewedByUid', 'reviewedByName', 'rejectionReason', 'appealMessage', 'submittedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'taskId', 'taskTitle', 'campaignId', 'participantUid', 'participantId', 'participantName',
+          'proofType', 'proofValue', 'proofHash', 'verificationMethod', 'status', 'rewardCents',
+          'reviewedByUid', 'reviewedByName', 'rejectionReason', 'appealMessage', 'submittedAt', 'updatedAt'
+        ])
+        && isValidId(data.taskId)
+        && data.taskTitle is string && data.taskTitle.size() >= 1 && data.taskTitle.size() <= 120
+        && isValidId(data.campaignId)
+        && isValidId(data.participantUid)
+        && data.participantId is string && data.participantId.size() <= 20
+        && data.participantName is string && data.participantName.size() <= 100
+        && data.proofType in ['telegram_check', 'screenshot_url', 'link', 'text']
+        && data.proofValue is string && data.proofValue.size() >= 1 && data.proofValue.size() <= 1000
+        && data.proofHash is string && data.proofHash.size() <= 128
+        && data.verificationMethod in ['telegram_membership', 'manual_proof', 'automated_hook']
+        && data.status in ['pending', 'approved', 'rejected', 'appealed']
+        && data.rewardCents is int && data.rewardCents >= 0
+        && data.reviewedByUid is string && data.reviewedByUid.size() <= 128
+        && data.reviewedByName is string && data.reviewedByName.size() <= 100
+        && data.rejectionReason is string && data.rejectionReason.size() <= 500
+        && data.appealMessage is string && data.appealMessage.size() <= 500
+        && data.submittedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTransaction(data) {
+      return data.keys().hasAll([
+          'txRef', 'participantUid', 'type', 'direction', 'amountCents',
+          'balanceAfterCents', 'referenceId', 'description', 'createdByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'txRef', 'participantUid', 'type', 'direction', 'amountCents',
+          'balanceAfterCents', 'referenceId', 'description', 'createdByUid', 'createdAt'
+        ])
+        && data.txRef is string && data.txRef.size() >= 4 && data.txRef.size() <= 64
+        && isValidId(data.participantUid)
+        && data.type in ['task_reward', 'referral_bonus', 'withdrawal_hold', 'withdrawal_refund', 'admin_adjustment']
+        && data.direction in ['credit', 'debit']
+        && data.amountCents is int && data.amountCents > 0
+        && data.balanceAfterCents is int && data.balanceAfterCents >= 0
+        && data.referenceId is string && data.referenceId.size() <= 128
+        && data.description is string && data.description.size() <= 300
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll([
+          'withdrawalRef', 'participantUid', 'participantId', 'participantName',
+          'amountCents', 'method', 'accountLabel', 'accountNumberMasked', 'status',
+          'paymentReference', 'actualPaymentDate', 'rejectionReason', 'processedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'withdrawalRef', 'participantUid', 'participantId', 'participantName',
+          'amountCents', 'method', 'accountLabel', 'accountNumberMasked', 'status',
+          'paymentReference', 'actualPaymentDate', 'rejectionReason', 'processedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.withdrawalRef is string && data.withdrawalRef.size() >= 4 && data.withdrawalRef.size() <= 64
+        && isValidId(data.participantUid)
+        && data.participantId is string && data.participantId.size() <= 20
+        && data.participantName is string && data.participantName.size() <= 100
+        && data.amountCents is int && data.amountCents > 0
+        && data.method in ['telebirr', 'cbe_birr']
+        && data.accountLabel is string && data.accountLabel.size() >= 2 && data.accountLabel.size() <= 80
+        && data.accountNumberMasked is string && data.accountNumberMasked.size() >= 4 && data.accountNumberMasked.size() <= 32
+        && data.status in ['pending', 'approved', 'paid', 'rejected']
+        && data.paymentReference is string && data.paymentReference.size() <= 80
+        && data.actualPaymentDate is string && data.actualPaymentDate.size() <= 32
+        && data.rejectionReason is string && data.rejectionReason.size() <= 400
+        && data.processedByUid is string && data.processedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll([
+          'referrerUid', 'referredUid', 'referredName', 'referralCode',
+          'status', 'rewardCents', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'referrerUid', 'referredUid', 'referredName', 'referralCode',
+          'status', 'rewardCents', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.referrerUid)
+        && isValidId(data.referredUid)
+        && data.referrerUid != data.referredUid
+        && data.referredName is string && data.referredName.size() <= 100
+        && data.referralCode is string && data.referralCode.size() <= 16
+        && data.status in ['pending_verification', 'qualified', 'rewarded', 'rejected']
+        && data.rewardCents is int && data.rewardCents >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'category', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['recipientUid', 'category', 'title', 'message', 'read', 'createdAt'])
+        && isValidId(data.recipientUid)
+        && data.category in ['challenge', 'task', 'reward', 'withdrawal', 'verification', 'announcement']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFraudAlert(data) {
+      return data.keys().hasAll([
+          'participantUid', 'participantId', 'participantName', 'score', 'riskLevel',
+          'indicators', 'evidence', 'recommendedAction', 'status', 'appealNote',
+          'reviewedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'participantUid', 'participantId', 'participantName', 'score', 'riskLevel',
+          'indicators', 'evidence', 'recommendedAction', 'status', 'appealNote',
+          'reviewedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.participantUid)
+        && data.participantId is string && data.participantId.size() <= 20
+        && data.participantName is string && data.participantName.size() <= 100
+        && data.score is int && data.score >= 0 && data.score <= 100
+        && data.riskLevel in ['low', 'medium', 'high']
+        && data.indicators is list && data.indicators.size() >= 1 && data.indicators.size() <= 10 && data.indicators[0] is string
+        && data.evidence is string && data.evidence.size() <= 1000
+        && data.recommendedAction is string && data.recommendedAction.size() <= 200
+        && data.status in ['open', 'reviewing', 'resolved', 'dismissed']
+        && data.appealNote is string && data.appealNote.size() <= 500
+        && data.reviewedByUid is string && data.reviewedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityEvent(data) {
+      return data.keys().hasAll(['participantUid', 'eventType', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['participantUid', 'eventType', 'summary', 'createdAt'])
+        && isValidId(data.participantUid)
+        && data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 48
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'reason', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'reason', 'createdAt'
+        ])
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() <= 160
+        && data.actorRole is string && data.actorRole.size() <= 40
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 48
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll([
+          'participantUid', 'participantName', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'participantUid', 'participantName', 'subject', 'message', 'status', 'adminReply', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.participantUid)
+        && data.participantName is string && data.participantName.size() <= 100
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 120
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 1500
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.adminReply is string && data.adminReply.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'minWithdrawalCents', 'withdrawalHoldHours', 'referralRewardCents', 'maxReferralsPerUser',
+          'activeDaysThreshold', 'highlyActiveTasksThreshold', 'dormantDaysThreshold',
+          'riskMediumThreshold', 'riskHighThreshold', 'termsVersion', 'privacyVersion', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'minWithdrawalCents', 'withdrawalHoldHours', 'referralRewardCents', 'maxReferralsPerUser',
+          'activeDaysThreshold', 'highlyActiveTasksThreshold', 'dormantDaysThreshold',
+          'riskMediumThreshold', 'riskHighThreshold', 'termsVersion', 'privacyVersion', 'updatedAt'
+        ])
+        && data.minWithdrawalCents is int && data.minWithdrawalCents >= 100
+        && data.withdrawalHoldHours is int && data.withdrawalHoldHours >= 0
+        && data.referralRewardCents is int && data.referralRewardCents >= 0
+        && data.maxReferralsPerUser is int && data.maxReferralsPerUser >= 1
+        && data.activeDaysThreshold is int && data.activeDaysThreshold >= 1
+        && data.highlyActiveTasksThreshold is int && data.highlyActiveTasksThreshold >= 1
+        && data.dormantDaysThreshold is int && data.dormantDaysThreshold >= 2
+        && data.riskMediumThreshold is int && data.riskMediumThreshold >= 1 && data.riskMediumThreshold <= 99
+        && data.riskHighThreshold is int && data.riskHighThreshold >= 1 && data.riskHighThreshold <= 100
+        && data.termsVersion is string && data.termsVersion.size() >= 1 && data.termsVersion.size() <= 24
+        && data.privacyVersion is string && data.privacyVersion.size() >= 1 && data.privacyVersion.size() <= 24
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAnyAdmin());
+      allow list: if isAnyAdmin();
+      allow create: if isValidId(uid) && isSuperAdmin() && isValidAdminUser(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isSuperAdmin() && isValidAdminUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'status', 'updatedAt']);
+      allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
+    }
+
+    match /participants/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAnyAdmin());
+      allow list: if isAnyAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(uid) && (isOwner(uid) || isSuperAdmin()) && isValidParticipant(incoming())
+        && incoming().uid == uid
+        && (
+          isSuperAdmin() || (
+            incoming().availableBalanceCents == 0
+            && incoming().pendingBalanceCents == 0
+            && incoming().lifetimeEarningsCents == 0
+            && incoming().challengesJoinedCount == 0
+            && incoming().tasksCompletedCount == 0
+            && incoming().riskScore == 0
+            && incoming().riskLevel == 'low'
+            && incoming().accountStatus == 'active'
+            && incoming().activityStatus == 'new'
+            && incoming().phoneVerified == false
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastActivityAt == request.time;
+
+      allow update: if isValidId(uid) && isValidParticipant(incoming())
+        && incoming().uid == existing().uid
+        && incoming().participantId == existing().participantId
+        && incoming().referralCode == existing().referralCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin full operational update (balances, risk, status, moderation)
+          (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountStatus', 'activityStatus', 'riskScore', 'riskLevel',
+            'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
+            'challengesJoinedCount', 'tasksCompletedCount', 'phoneVerified',
+            'phoneVerificationMode', 'lastActivityAt', 'updatedAt'
+          ])) ||
+          // Owner Action 1: Update permitted profile fields
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'city', 'telegramUsername', 'preferredLocale', 'lastActivityAt', 'updatedAt'
+          ])) ||
+          // Owner Action 2: Complete phone verification
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode', 'lastActivityAt', 'updatedAt'
+          ])) ||
+          // Owner Action 3: Request account deletion
+          (isOwner(uid) && incoming().accountStatus == 'deletion_requested'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])) ||
+          // Owner Action 4: Record own task/challenge activity timestamp
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['lastActivityAt', 'updatedAt']))
+        );
+
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(uid) && isValidId(docId) && (isOwner(uid) || isSuperAdmin() || isPaymentAdmin());
+        allow list: if false;
+        allow create: if isValidId(uid) && isValidId(docId) && docId == 'contact' && (isOwner(uid) || isSuperAdmin())
+          && isValidParticipantPrivatePii(incoming())
+          && incoming().uid == uid
+          && incoming().moderationNotes == ''
+          && incoming().deletionRequestedAt == ''
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(uid) && isValidId(docId) && docId == 'contact'
+          && isValidParticipantPrivatePii(incoming())
+          && incoming().uid == existing().uid
+          && incoming().termsVersion == existing().termsVersion
+          && incoming().termsAcceptedAt == existing().termsAcceptedAt
+          && incoming().privacyVersion == existing().privacyVersion
+          && incoming().privacyAcceptedAt == existing().privacyAcceptedAt
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['phoneE164', 'deletionRequestedAt', 'updatedAt'])) ||
+            (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['moderationNotes', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+    }
+
+    match /telegramIndex/{telegramUserId} {
+      allow get: if isValidId(telegramUserId) && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidId(telegramUserId) && isVerifiedUser()
+        && isValidTelegramIndex(incoming())
+        && (incoming().uid == request.auth.uid || isSuperAdmin())
+        && incoming().telegramUserId == telegramUserId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /referralCodes/{code} {
+      allow get: if isValidId(code) && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidId(code) && isVerifiedUser()
+        && isValidReferralCodeIndex(incoming())
+        && (incoming().uid == request.auth.uid || isSuperAdmin())
+        && incoming().code == code
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.status in ['published', 'paused', 'ended']);
+      allow create: if isValidId(campaignId) && isCommunityAdmin() && isValidCampaign(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(campaignId) && isValidCampaign(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isCommunityAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'status', 'targetAudience', 'targetCity',
+            'budgetCents', 'allocatedCents', 'participantsCount', 'goals',
+            'startDate', 'endDate', 'updatedAt'
+          ])) ||
+          (isTaskAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'allocatedCents', 'participantsCount', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(campaignId) && isSuperAdmin();
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.status in ['active', 'paused', 'closed']);
+      allow create: if isValidId(taskId) && (isCommunityAdmin() || isTaskAdmin())
+        && isValidTask(incoming())
+        && exists(/databases/$(database)/documents/campaigns/$(incoming().campaignId))
+        && incoming().createdByUid == request.auth.uid
+        && incoming().completionsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId) && (isCommunityAdmin() || isTaskAdmin())
+        && isValidTask(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'campaignId', 'title', 'description', 'instructions', 'category', 'rewardCents',
+          'verificationMethod', 'telegramChannelUsername', 'submissionRequirements',
+          'maxParticipants', 'maxPerParticipant', 'completionsCount', 'budgetCents',
+          'status', 'startDate', 'endDate', 'updatedAt'
+        ]);
+      allow delete: if isValidId(taskId) && isSuperAdmin();
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isVerifiedUser()
+        && (existing().participantUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.participantUid == request.auth.uid);
+
+      allow create: if isValidId(submissionId) && isVerifiedUser()
+        && isValidSubmission(incoming())
+        && (
+          isSuperAdmin() || (
+            incoming().participantUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().reviewedByUid == ''
+            && incoming().reviewedByName == ''
+            && incoming().rejectionReason == ''
+            && incoming().appealMessage == ''
+          )
+        )
+        && exists(/databases/$(database)/documents/tasks/$(incoming().taskId))
+        && incoming().rewardCents == get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.rewardCents
+        && incoming().submittedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(submissionId) && isVerifiedUser()
+        && isValidSubmission(incoming())
+        && incoming().taskId == existing().taskId
+        && incoming().campaignId == existing().campaignId
+        && incoming().participantUid == existing().participantUid
+        && incoming().rewardCents == existing().rewardCents
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin review from pending or appealed only (prevents double-approval)
+          (isTaskAdmin()
+            && existing().status in ['pending', 'appealed']
+            && incoming().status in ['approved', 'rejected']
+            && incoming().reviewedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedByUid', 'reviewedByName', 'rejectionReason', 'updatedAt'
+            ])) ||
+          // Owner appeal when rejected
+          (existing().participantUid == request.auth.uid
+            && existing().status == 'rejected'
+            && incoming().status == 'appealed'
+            && incoming().appealMessage.size() >= 3
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'appealMessage', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if false;
+    }
+
+    match /walletTransactions/{txId} {
+      allow get: if isValidId(txId) && isVerifiedUser()
+        && (existing().participantUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.participantUid == request.auth.uid);
+      allow create: if isValidId(txId) && (isTaskAdmin() || isPaymentAdmin())
+        && isValidWalletTransaction(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && isVerifiedUser()
+        && (existing().participantUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.participantUid == request.auth.uid);
+
+      allow create: if isValidId(withdrawalId) && isVerifiedUser()
+        && isValidWithdrawal(incoming())
+        && (
+          isSuperAdmin() || (
+            incoming().participantUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().paymentReference == ''
+            && incoming().actualPaymentDate == ''
+            && incoming().rejectionReason == ''
+            && incoming().processedByUid == ''
+            && exists(/databases/$(database)/documents/participants/$(request.auth.uid))
+            && incoming().amountCents <= get(/databases/$(database)/documents/participants/$(request.auth.uid)).data.availableBalanceCents
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(withdrawalId) && isPaymentAdmin()
+        && isValidWithdrawal(incoming())
+        && incoming().participantUid == existing().participantUid
+        && incoming().withdrawalRef == existing().withdrawalRef
+        && incoming().amountCents == existing().amountCents
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status in ['pending', 'approved']
+        && incoming().processedByUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentReference', 'actualPaymentDate', 'rejectionReason', 'processedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /referrals/{referralId} {
+      allow get: if isValidId(referralId) && isVerifiedUser()
+        && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.referrerUid == request.auth.uid);
+
+      allow create: if isValidId(referralId) && isVerifiedUser()
+        && isValidReferral(incoming())
+        && (
+          isSuperAdmin() || (
+            incoming().referredUid == request.auth.uid
+            && incoming().status == 'pending_verification'
+            && incoming().rewardCents == 0
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(referralId) && (isTaskAdmin() || isSuperAdmin())
+        && isValidReferral(incoming())
+        && incoming().referrerUid == existing().referrerUid
+        && incoming().referredUid == existing().referredUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rewardCents', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isVerifiedUser()
+        && (existing().recipientUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.recipientUid == request.auth.uid);
+
+      allow create: if isValidId(notificationId) && (isAnyAdmin() || (isVerifiedUser() && incoming().recipientUid == request.auth.uid))
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidId(notificationId) && isVerifiedUser()
+        && existing().recipientUid == request.auth.uid
+        && isValidNotification(incoming())
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().category == existing().category
+        && incoming().title == existing().title
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if false;
+    }
+
+    match /fraudAlerts/{alertId} {
+      allow get: if isValidId(alertId) && isVerifiedUser()
+        && (existing().participantUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.participantUid == request.auth.uid);
+
+      allow create: if isValidId(alertId) && (isAnyAdmin() || (isVerifiedUser() && incoming().participantUid == request.auth.uid))
+        && isValidFraudAlert(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(alertId) && isVerifiedUser()
+        && isValidFraudAlert(incoming())
+        && incoming().participantUid == existing().participantUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'score', 'riskLevel', 'status', 'recommendedAction', 'reviewedByUid', 'updatedAt'
+          ])) ||
+          (existing().participantUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'appealNote', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if false;
+    }
+
+    match /activityEvents/{eventId} {
+      allow get: if isValidId(eventId) && isVerifiedUser()
+        && (existing().participantUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.participantUid == request.auth.uid);
+      allow create: if isValidId(eventId) && isVerifiedUser()
+        && (incoming().participantUid == request.auth.uid || isAnyAdmin())
+        && isValidActivityEvent(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow get, list: if isAnyAdmin();
+      allow create: if isValidId(logId) && isAnyAdmin()
+        && isValidAdminAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isVerifiedUser()
+        && (existing().participantUid == request.auth.uid || isAnyAdmin());
+      allow list: if isVerifiedUser() && (isAnyAdmin() || resource.data.participantUid == request.auth.uid);
+      allow create: if isValidId(ticketId) && isVerifiedUser()
+        && isValidSupportTicket(incoming())
+        && (incoming().participantUid == request.auth.uid || isSuperAdmin())
+        && incoming().status == 'open'
+        && incoming().adminReply == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId) && isAnyAdmin()
+        && isValidSupportTicket(incoming())
+        && incoming().participantUid == existing().participantUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global' && isVerifiedUser();
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && settingId == 'global' && isSuperAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

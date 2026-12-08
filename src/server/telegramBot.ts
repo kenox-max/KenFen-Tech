@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
-import { ETHIOPIAN_CITIES, formatEtbCents, maskAccountNumber, normalizeCbeAccountNumber } from '../shared/ethiopia.ts';
+import {
+  ETHIOPIAN_CITIES,
+  formatEtbCents,
+  maskAccountNumber,
+  normalizeCbeAccountNumber,
+  normalizeEthiopianPhoneToE164,
+} from '../shared/ethiopia.ts';
 import type { InlineKeyboardButton } from '../types/platform.ts';
 export type { InlineKeyboardButton };
 
@@ -48,12 +54,14 @@ interface BotSessionState {
     | 'awaiting_consent'
     | 'awaiting_full_name'
     | 'awaiting_city'
+    | 'awaiting_phone'
     | 'awaiting_cbe'
     | 'registered';
   termsAccepted?: boolean;
   privacyAccepted?: boolean;
   fullName?: string;
   city?: string;
+  phoneE164?: string;
   cbeAccountNumber?: string;
   referralCodeUsed?: string;
   participantId?: string;
@@ -257,11 +265,11 @@ export function processTelegramUpdate(
     } else if (data.startsWith('city:')) {
       const city = data.slice(5);
       session.city = city;
-      session.step = 'awaiting_cbe';
+      session.step = 'awaiting_phone';
       replies.push({
         chatId,
         text:
-          `City set to ${city}.\n\nStep 3 of 3: Please send your Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits, e.g. 1000123456789).`,
+          `City set to ${city}.\n\nStep 3 of 4: Please send your Ethiopian contact phone number (e.g. +251911234567 or 0911234567). No SMS verification is required.`,
       });
     } else if (data.startsWith('cmd:')) {
       const command = data.slice(4);
@@ -305,11 +313,30 @@ export function processTelegramUpdate(
 
       if (session.step === 'awaiting_city') {
         session.city = text.slice(0, 60);
+        session.step = 'awaiting_phone';
+        replies.push({
+          chatId,
+          text:
+            `City set to ${session.city}.\n\nStep 3 of 4: Please enter your Ethiopian contact phone number (e.g. +251911234567 or 0911234567). No verification needed.`,
+        });
+        return { deduplicated: false, replies, session };
+      }
+
+      if (session.step === 'awaiting_phone') {
+        const e164 = normalizeEthiopianPhoneToE164(text);
+        if (!e164) {
+          replies.push({
+            chatId,
+            text: 'Invalid Ethiopian phone number. Please enter a number starting with +2519, +2517, 09, or 07.',
+          });
+          return { deduplicated: false, replies, session };
+        }
+        session.phoneE164 = e164;
         session.step = 'awaiting_cbe';
         replies.push({
           chatId,
           text:
-            `City set to ${session.city}.\n\nStep 3 of 3: Please enter your Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits, e.g. 1000123456789).`,
+            `Contact phone saved (${e164}).\n\nStep 4 of 4: Please enter your Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits, e.g. 1000123456789).`,
         });
         return { deduplicated: false, replies, session };
       }
@@ -333,6 +360,7 @@ export function processTelegramUpdate(
             `Participant ID: ${session.participantId}\n` +
             `Name: ${session.fullName}\n` +
             `City: ${session.city}\n` +
+            `Phone: ${session.phoneE164}\n` +
             `CBE Account: ${maskAccountNumber(cbeAccount)}\n\n` +
             `Sign in to the KenFen-Tech Web Portal to share your device Location, complete your camera face/ear/profile photo check, browse ETB tasks, and track withdrawals.`,
           replyMarkup: { inline_keyboard: buildMainMenuKeyboard(appUrl) },
@@ -434,7 +462,7 @@ function handleCommand(
             `ID: ${session.participantId}\n` +
             `Name: ${session.fullName}\n` +
             `City: ${session.city}\n` +
-            `Telegram ID: ${userId}\n` +
+            `Phone: ${session.phoneE164 || 'Not set'}\n` +
             `CBE Account: ${session.cbeAccountNumber ? maskAccountNumber(session.cbeAccountNumber) : 'Not set'}`,
           replyMarkup: { inline_keyboard: buildMainMenuKeyboard(appUrl) },
         },

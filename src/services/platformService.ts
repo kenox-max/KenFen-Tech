@@ -130,9 +130,9 @@ export async function registerPermanentParticipant(input: {
   email: string;
   fullName: string;
   city: string;
-  telegramUserId: string;
+  telegramUserId?: string;
   telegramUsername: string;
-  phoneRaw?: string;
+  phoneRaw: string;
   cbeAccountRaw: string;
   location?: {
     lat: number;
@@ -152,9 +152,9 @@ export async function registerPermanentParticipant(input: {
   termsVersion: string;
   privacyVersion: string;
 }): Promise<Participant> {
-  const cleanTelegramId = input.telegramUserId.replace(/[^0-9]/g, '').trim();
-  if (!/^[0-9]{4,20}$/.test(cleanTelegramId)) {
-    throw new Error('Telegram User ID must be a 4 to 20 digit numeric ID.');
+  const cleanTelegramId = (input.telegramUserId || '').replace(/[^0-9]/g, '').trim();
+  if (cleanTelegramId && !/^[0-9]{4,20}$/.test(cleanTelegramId)) {
+    throw new Error('Telegram User ID must be 4 to 20 digits when provided.');
   }
 
   const cbeAccountNumber = normalizeCbeAccountNumber(input.cbeAccountRaw);
@@ -162,26 +162,23 @@ export async function registerPermanentParticipant(input: {
     throw new Error('Please enter a valid Commercial Bank of Ethiopia (CBE) account number (10 to 16 digits).');
   }
 
-  let e164 = '';
-  const trimmedPhone = (input.phoneRaw || '').trim();
-  if (trimmedPhone) {
-    const normalizedPhone = normalizeEthiopianPhoneToE164(trimmedPhone);
-    if (!normalizedPhone) {
-      throw new Error('Optional Ethiopian mobile number is invalid. Use +2519..., +2517..., 09..., or leave blank.');
-    }
-    e164 = normalizedPhone;
+  const e164 = normalizeEthiopianPhoneToE164(input.phoneRaw);
+  if (!e164) {
+    throw new Error('Please enter a valid Ethiopian contact phone number (e.g. +251911234567 or 0911234567).');
   }
 
-  // Verify Telegram ID uniqueness before transaction
-  const tgRef = doc(db, 'telegramIndex', cleanTelegramId);
-  try {
-    const existingTg = await getDoc(tgRef);
-    if (existingTg.exists() && existingTg.data()?.uid !== input.uid) {
-      throw new Error('This Telegram User ID is already linked to another permanent KenFen-Tech profile.');
+  // Optional Telegram ID uniqueness check only when provided
+  const tgRef = cleanTelegramId ? doc(db, 'telegramIndex', cleanTelegramId) : null;
+  if (tgRef) {
+    try {
+      const existingTg = await getDoc(tgRef);
+      if (existingTg.exists() && existingTg.data()?.uid !== input.uid) {
+        throw new Error('This Telegram User ID is already linked to another permanent KenFen-Tech profile.');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('already linked')) throw err;
+      handleFirestoreError(err, OperationType.GET, `telegramIndex/${cleanTelegramId}`);
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('already linked')) throw err;
-    handleFirestoreError(err, OperationType.GET, `telegramIndex/${cleanTelegramId}`);
   }
 
   // Optional referral lookup (prevent self-referral)
@@ -216,7 +213,7 @@ export async function registerPermanentParticipant(input: {
     city: input.city.trim().slice(0, 60),
     telegramUserId: cleanTelegramId,
     telegramUsername: input.telegramUsername.replace(/^@/, '').trim().slice(0, 64),
-    phoneNumberMasked: e164 ? maskPhoneNumber(e164) : 'Not required',
+    phoneNumberMasked: maskPhoneNumber(e164),
     phoneVerified: false,
     phoneVerificationMode: 'unverified',
     cbeAccountMasked: maskAccountNumber(cbeAccountNumber),
@@ -274,11 +271,13 @@ export async function registerPermanentParticipant(input: {
       });
     }
 
-    batch.set(tgRef, {
-      telegramUserId: cleanTelegramId,
-      uid: input.uid,
-      createdAt: serverTimestamp(),
-    });
+    if (tgRef) {
+      batch.set(tgRef, {
+        telegramUserId: cleanTelegramId,
+        uid: input.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
     batch.set(doc(db, 'referralCodes', referralCode), {
       code: referralCode,
       uid: input.uid,
@@ -330,6 +329,7 @@ export async function updateParticipantProfile(
     telegramUsername: string;
     preferredLocale: 'en' | 'am';
     cbeAccountRaw?: string;
+    phoneRaw?: string;
   },
   existingPii?: ParticipantPrivatePii | null,
 ) {
@@ -344,14 +344,29 @@ export async function updateParticipantProfile(
       updatedAt: serverTimestamp(),
     };
 
+    const contactPatch: Record<string, unknown> = {};
+
     if (updates.cbeAccountRaw !== undefined && updates.cbeAccountRaw.trim() !== '') {
       const normalizedCbe = normalizeCbeAccountNumber(updates.cbeAccountRaw);
       if (!normalizedCbe) {
         throw new Error('CBE account number must contain 10 to 16 digits.');
       }
       participantPatch.cbeAccountMasked = maskAccountNumber(normalizedCbe);
+      contactPatch.cbeAccountNumber = normalizedCbe;
+    }
+
+    if (updates.phoneRaw !== undefined && updates.phoneRaw.trim() !== '') {
+      const normalizedPhone = normalizeEthiopianPhoneToE164(updates.phoneRaw);
+      if (!normalizedPhone) {
+        throw new Error('Please enter a valid Ethiopian contact phone number (e.g. +251911234567 or 0911234567).');
+      }
+      participantPatch.phoneNumberMasked = maskPhoneNumber(normalizedPhone);
+      contactPatch.phoneE164 = normalizedPhone;
+    }
+
+    if (Object.keys(contactPatch).length > 0) {
       batch.update(doc(db, 'participants', uid, 'private', 'contact'), {
-        cbeAccountNumber: normalizedCbe,
+        ...contactPatch,
         ...(existingPii?.locationLat === undefined
           ? {
               locationLat: 0,
@@ -360,6 +375,9 @@ export async function updateParticipantProfile(
               locationCapturedAt: '',
             }
           : {}),
+        ...(existingPii?.cbeAccountNumber === undefined && contactPatch.cbeAccountNumber === undefined
+          ? { cbeAccountNumber: '' }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     }
@@ -367,7 +385,12 @@ export async function updateParticipantProfile(
     batch.update(doc(db, 'participants', uid), participantPatch);
     await batch.commit();
   } catch (err) {
-    if (err instanceof Error && err.message.includes('CBE account')) throw err;
+    if (
+      err instanceof Error &&
+      (err.message.includes('CBE account') || err.message.includes('contact phone'))
+    ) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `participants/${uid}`);
   }
 }
@@ -1556,7 +1579,7 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
     campaignId: camp1,
     title: 'Join Official @KenFenTech Telegram Channel',
     description: 'Join the official KenFen-Tech Telegram announcement channel and verify active membership.',
-    instructions: '1. Join @KenFenTech on Telegram. 2. Ensure your numeric Telegram ID is in your profile. 3. Click Verify Channel Membership.',
+    instructions: '1. Join @KenFenTech on Telegram. 2. Add your @username in your profile or submit your join confirmation.',
     category: 'telegram_channel',
     rewardCents: 5000,
     verificationMethod: 'telegram_membership',

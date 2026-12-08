@@ -500,6 +500,7 @@ service cloud.firestore {
             && incoming().accountStatus == 'active'
             && incoming().activityStatus == 'new'
             && incoming().phoneVerified == false
+            && incoming().phoneNumberMasked.size() >= 4
             && incoming().kycPhotoStatus in ['not_submitted', 'pending_review']
           )
         )
@@ -521,9 +522,9 @@ service cloud.firestore {
             'challengesJoinedCount', 'tasksCompletedCount', 'phoneVerified',
             'phoneVerificationMode', 'kycPhotoStatus', 'lastActivityAt', 'updatedAt'
           ])) ||
-          // Owner Action 1: Update permitted profile & CBE bank account fields
+          // Owner Action 1: Update permitted profile, contact phone & CBE bank account fields
           (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'city', 'telegramUsername', 'preferredLocale', 'cbeAccountMasked', 'lastActivityAt', 'updatedAt'
+            'fullName', 'city', 'telegramUsername', 'preferredLocale', 'cbeAccountMasked', 'phoneNumberMasked', 'lastActivityAt', 'updatedAt'
           ])) ||
           // Owner Action 2: Update tracked geolocation status & verification photo submission status
           (isOwner(uid)
@@ -550,6 +551,7 @@ service cloud.firestore {
           (docId == 'contact' && (isOwner(uid) || isSuperAdmin())
             && isValidParticipantPrivatePii(incoming())
             && incoming().uid == uid
+            && (isSuperAdmin() || incoming().phoneE164.size() >= 8)
             && incoming().moderationNotes == ''
             && incoming().deletionRequestedAt == ''
             && incoming().updatedAt == request.time) ||

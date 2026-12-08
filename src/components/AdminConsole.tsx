@@ -191,8 +191,8 @@ export function AdminConsole({
       setTickets(data.tickets);
       setAdmins(data.admins);
       setTransactions(data.transactions);
-      if (!taskCampId && data.campaigns.length > 0) {
-        setTaskCampId(data.campaigns[0].id);
+      if (data.campaigns.length > 0) {
+        setTaskCampId((prev) => prev || data.campaigns[0].id);
       }
     } catch (err) {
       pushToast({
@@ -203,7 +203,7 @@ export function AdminConsole({
     } finally {
       setLoading(false);
     }
-  }, [pushToast, taskCampId]);
+  }, [pushToast]);
 
   useEffect(() => {
     void loadAll();
@@ -300,7 +300,7 @@ export function AdminConsole({
           p.participantId.toLowerCase().includes(q) ||
           p.fullName.toLowerCase().includes(q) ||
           p.telegramUsername.toLowerCase().includes(q) ||
-          p.telegramUserId.toLowerCase().includes(q) ||
+          (p.phoneNumberMasked || '').toLowerCase().includes(q) ||
           (p.cbeAccountMasked || '').toLowerCase().includes(q);
         if (!hit) return false;
       }
@@ -801,7 +801,7 @@ export function AdminConsole({
                         setCrmSearch(e.target.value);
                         setCrmPage(1);
                       }}
-                      placeholder="Search ID, name, Telegram ID/username..."
+                      placeholder="Search ID, name, phone, Telegram username..."
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2 text-xs"
                     />
                   </div>
@@ -874,7 +874,7 @@ export function AdminConsole({
                       <tr>
                         <th className="py-2.5 px-3 font-medium">ID</th>
                         <th className="py-2.5 px-3 font-medium">Full Name</th>
-                        <th className="py-2.5 px-3 font-medium">Telegram</th>
+                        <th className="py-2.5 px-3 font-medium">Telegram &amp; Phone</th>
                         <th className="py-2.5 px-3 font-medium">CBE &amp; Location</th>
                         <th className="py-2.5 px-3 font-medium">Photo KYC</th>
                         <th className="py-2.5 px-3 font-medium">City</th>
@@ -903,7 +903,7 @@ export function AdminConsole({
                             </td>
                             <td className="py-2.5 px-3 font-medium">{p.fullName}</td>
                             <td className="py-2.5 px-3 font-mono text-slate-500">
-                              @{p.telegramUsername || '—'} ({p.telegramUserId})
+                              {p.telegramUsername ? `@${p.telegramUsername}` : '—'} · {p.phoneNumberMasked || '—'}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
                               {p.cbeAccountMasked || '—'} · {p.locationStatus === 'captured' ? 'GPS' : 'Off'}
@@ -993,7 +993,7 @@ export function AdminConsole({
                           </span>
                         </p>
                         <p>
-                          Optional Contact Phone:{' '}
+                          Contact Phone:{' '}
                           <span className="font-mono">
                             {selectedPii?.phoneE164 || selectedParticipant.phoneNumberMasked || 'Not provided'}
                           </span>

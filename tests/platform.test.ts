@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ETHIOPIAN_CITIES,
   formatEtbCents,
   maskAccountNumber,
   maskPhoneNumber,
@@ -25,6 +26,8 @@ test('Ethiopian E.164 phone normalization validates Ethio Telecom and Safaricom 
   assert.equal(normalizeCbeAccountNumber('1000-123456-789'), '1000123456789');
   assert.equal(normalizeCbeAccountNumber('12345'), null);
   assert.equal(normalizeCbeAccountNumber('1000ABC456789'), null);
+  assert.ok(ETHIOPIAN_CITIES.includes('Ziway / Batu'));
+  assert.ok(ETHIOPIAN_CITIES.length >= 80);
 });
 
 test('ETB currency formatting and parsing operate strictly in integer cents', () => {
@@ -129,13 +132,34 @@ test('Telegram bot registration flow handles consent, profile steps, and idempot
     },
     appUrl,
   );
-  assert.equal(cityRes.session?.step, 'awaiting_cbe');
+  assert.equal(cityRes.session?.step, 'awaiting_phone');
+
+  // Invalid phone stays on awaiting_phone
+  const badPhoneRes = processTelegramUpdate(
+    {
+      update_id: 1005,
+      message: { message_id: 3, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: '12345' },
+    },
+    appUrl,
+  );
+  assert.equal(badPhoneRes.session?.step, 'awaiting_phone');
+
+  // Valid contact phone advances to awaiting_cbe (no SMS verification needed)
+  const phoneRes = processTelegramUpdate(
+    {
+      update_id: 1006,
+      message: { message_id: 4, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: '0911223344' },
+    },
+    appUrl,
+  );
+  assert.equal(phoneRes.session?.step, 'awaiting_cbe');
+  assert.equal(phoneRes.session?.phoneE164, '+251911223344');
 
   // Invalid CBE account stays on awaiting_cbe
   const badCbeRes = processTelegramUpdate(
     {
-      update_id: 1005,
-      message: { message_id: 3, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: 'invalid-cbe' },
+      update_id: 1007,
+      message: { message_id: 5, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: 'invalid-cbe' },
     },
     appUrl,
   );
@@ -144,8 +168,8 @@ test('Telegram bot registration flow handles consent, profile steps, and idempot
   // CBE account completion
   const cbeRes = processTelegramUpdate(
     {
-      update_id: 1006,
-      message: { message_id: 4, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: '1000 1234 56789' },
+      update_id: 1008,
+      message: { message_id: 6, from: { id: tgId }, chat: { id: tgId, type: 'private' }, text: '1000 1234 56789' },
     },
     appUrl,
   );

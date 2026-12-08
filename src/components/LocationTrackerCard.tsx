@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { LocateFixed, MapPin, MapPinOff, RefreshCw } from 'lucide-react';
 import { LocationStatus } from '../types/platform.ts';
 
@@ -52,11 +52,43 @@ export function LocationTrackerCard({
   );
   const [promptMessage, setPromptMessage] = useState<string>('');
 
+  const onCapturedRef = useRef(onLocationCaptured);
+  const onClosedRef = useRef(onLocationClosed);
+  const hasAutoRunRef = useRef(false);
+  const initialLocationRef = useRef(initialLocation);
+
+  useEffect(() => {
+    onCapturedRef.current = onLocationCaptured;
+  }, [onLocationCaptured]);
+
+  useEffect(() => {
+    onClosedRef.current = onLocationClosed;
+  }, [onLocationClosed]);
+
+  useEffect(() => {
+    initialLocationRef.current = initialLocation;
+    if (initialLocation?.capturedAt && initialLocation.status === 'captured') {
+      setCoords({
+        lat: initialLocation.lat,
+        lng: initialLocation.lng,
+        accuracyMeters: initialLocation.accuracyMeters,
+        capturedAt: initialLocation.capturedAt,
+      });
+      setState('captured');
+    }
+  }, [
+    initialLocation?.accuracyMeters,
+    initialLocation?.capturedAt,
+    initialLocation?.lat,
+    initialLocation?.lng,
+    initialLocation?.status,
+  ]);
+
   const capturePosition = useCallback(async () => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       setState('unsupported');
       setPromptMessage('Location services are not available on this browser or device.');
-      await onLocationClosed?.('unavailable');
+      await onClosedRef.current?.('unavailable');
       return;
     }
 
@@ -80,7 +112,7 @@ export function LocationTrackerCard({
           capturedAt: payload.capturedAt,
         });
         setState('captured');
-        await onLocationCaptured(payload);
+        await onCapturedRef.current(payload);
       },
       async (err) => {
         if (err.code === err.PERMISSION_DENIED) {
@@ -88,13 +120,13 @@ export function LocationTrackerCard({
           setPromptMessage(
             'Your location access is closed or blocked. Please open your phone Location (GPS) settings, allow location access for this browser, and tap Retry Location.',
           );
-          await onLocationClosed?.('disabled');
+          await onClosedRef.current?.('disabled');
         } else {
           setState('closed');
           setPromptMessage(
             'Your phone location appears turned off or unavailable. Please turn on Location (GPS) on your device and tap Retry Location.',
           );
-          await onLocationClosed?.('disabled');
+          await onClosedRef.current?.('disabled');
         }
       },
       {
@@ -103,10 +135,20 @@ export function LocationTrackerCard({
         maximumAge: 60000,
       },
     );
-  }, [onLocationCaptured, onLocationClosed]);
+  }, []);
 
   useEffect(() => {
-    if (!autoCapture) return;
+    if (!autoCapture || hasAutoRunRef.current) return;
+    hasAutoRunRef.current = true;
+
+    const existing = initialLocationRef.current;
+    if (existing?.status === 'captured' && existing.capturedAt) {
+      const ageMs = Date.now() - Date.parse(existing.capturedAt);
+      if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 10 * 60 * 1000) {
+        return;
+      }
+    }
+
     let cancelled = false;
 
     async function checkAndTrack() {
@@ -127,7 +169,7 @@ export function LocationTrackerCard({
             setPromptMessage(
               'Location is currently turned off or blocked in your browser. Please open your device Location settings, allow permission, and tap Retry Location.',
             );
-            await onLocationClosed?.('disabled');
+            await onClosedRef.current?.('disabled');
             return;
           }
         } catch {
@@ -144,7 +186,7 @@ export function LocationTrackerCard({
     return () => {
       cancelled = true;
     };
-  }, [autoCapture, capturePosition, onLocationClosed]);
+  }, [autoCapture, capturePosition]);
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">

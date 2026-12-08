@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Bell,
@@ -19,7 +19,13 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { ETHIOPIAN_CITIES, formatEtbCents, normalizeCbeAccountNumber, parseEtbToCents } from '../shared/ethiopia.ts';
+import {
+  ETHIOPIAN_CITIES,
+  formatEtbCents,
+  normalizeCbeAccountNumber,
+  normalizeEthiopianPhoneToE164,
+  parseEtbToCents,
+} from '../shared/ethiopia.ts';
 import {
   appealFraudAlert,
   appealRejectedSubmission,
@@ -54,8 +60,11 @@ import {
 } from '../types/platform.ts';
 import { CameraPoseCapture, CapturedKycPhotosPayload } from './CameraPoseCapture.tsx';
 import { CapturedLocationPayload, LocationTrackerCard } from './LocationTrackerCard.tsx';
-import { TelegramBotSimulator } from './TelegramBotSimulator.tsx';
 import { useToast } from './ToastProvider.tsx';
+
+const TelegramBotSimulator = lazy(() =>
+  import('./TelegramBotSimulator.tsx').then((m) => ({ default: m.TelegramBotSimulator })),
+);
 
 type ParticipantTab = 'overview' | 'tasks' | 'wallet' | 'referrals' | 'profile' | 'bot';
 
@@ -150,6 +159,7 @@ export function ParticipantPortal({
   const [editCity, setEditCity] = useState(participant.city);
   const [editTgUser, setEditTgUser] = useState(participant.telegramUsername);
   const [editCbeAccount, setEditCbeAccount] = useState('');
+  const [editPhone, setEditPhone] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPhotos, setSavingPhotos] = useState(false);
 
@@ -180,6 +190,9 @@ export function ParticipantPortal({
       if (data.privatePii?.cbeAccountNumber) {
         setEditCbeAccount(data.privatePii.cbeAccountNumber);
         setWAccountNumber((prev) => prev || data.privatePii?.cbeAccountNumber || '');
+      }
+      if (data.privatePii?.phoneE164) {
+        setEditPhone(data.privatePii.phoneE164);
       }
     } catch (err) {
       pushToast({
@@ -218,6 +231,12 @@ export function ParticipantPortal({
   }, [campaigns]);
 
   async function handleCheckTelegramMembership(task: TaskItem) {
+    if (!participant.telegramUserId) {
+      setTgCheckMsg(
+        'Live getChatMember verification requires a linked Telegram account; submit your Telegram @username or proof link below.',
+      );
+      return;
+    }
     setCheckingTg(true);
     setTgCheckMsg(null);
     try {
@@ -355,6 +374,14 @@ export function ParticipantPortal({
       });
       return;
     }
+    if (!normalizeEthiopianPhoneToE164(editPhone)) {
+      pushToast({
+        type: 'error',
+        title: 'Valid contact phone required',
+        description: 'Enter your Ethiopian mobile number (e.g. +251911234567 or 0911234567).',
+      });
+      return;
+    }
     setSavingProfile(true);
     try {
       await updateParticipantProfile(
@@ -365,12 +392,13 @@ export function ParticipantPortal({
           telegramUsername: editTgUser,
           preferredLocale: locale,
           cbeAccountRaw: editCbeAccount,
+          phoneRaw: editPhone,
         },
         privatePii,
       );
       await onRefreshParticipant();
       await loadData();
-      pushToast({ type: 'success', title: 'Profile & CBE account updated' });
+      pushToast({ type: 'success', title: 'Profile, contact phone & CBE account updated' });
     } catch (err) {
       pushToast({
         type: 'error',
@@ -386,6 +414,17 @@ export function ParticipantPortal({
     async (loc: CapturedLocationPayload) => {
       try {
         await updateParticipantLocation(participant.uid, loc, privatePii);
+        setPrivatePii((prev) =>
+          prev
+            ? {
+                ...prev,
+                locationLat: loc.lat,
+                locationLng: loc.lng,
+                locationAccuracyMeters: loc.accuracyMeters,
+                locationCapturedAt: loc.capturedAt,
+              }
+            : prev,
+        );
         await onRefreshParticipant();
       } catch {
         // Silent background sync when permission is open
@@ -957,8 +996,8 @@ export function ParticipantPortal({
                             Telegram Channel Check ({activeTask.telegramChannelUsername})
                           </p>
                           <p className="text-slate-500 dark:text-slate-400">
-                            Uses Telegram Bot API <span className="font-mono">getChatMember</span> for Telegram ID{' '}
-                            <span className="font-mono">{participant.telegramUserId}</span>.
+                            Uses Telegram Bot API <span className="font-mono">getChatMember</span> when linked
+                            {participant.telegramUsername ? ` (@${participant.telegramUsername})` : ''}.
                           </p>
                         </div>
                         <button
@@ -1459,7 +1498,8 @@ export function ParticipantPortal({
                         Permanent Participant Profile
                       </h3>
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                        {participant.participantId} · TG {participant.telegramUserId}
+                        {participant.participantId}
+                        {participant.telegramUsername ? ` · @${participant.telegramUsername}` : ''}
                       </p>
                     </div>
                   </div>
@@ -1477,20 +1517,39 @@ export function ParticipantPortal({
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      CBE Bank Account Number
-                    </label>
-                    <input
-                      type="text"
-                      value={editCbeAccount}
-                      onChange={(e) => setEditCbeAccount(e.target.value.replace(/[^0-9\s\-]/g, ''))}
-                      placeholder="1000123456789"
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
-                    />
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      Current masked record: <span className="font-mono">{participant.cbeAccountMasked || 'Not set'}</span>
-                    </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Contact Phone Number * (No Verification)
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        placeholder="+251 911 234 567"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        Saved: <span className="font-mono">{participant.phoneNumberMasked || 'Not set'}</span>
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        CBE Bank Account Number
+                      </label>
+                      <input
+                        type="text"
+                        value={editCbeAccount}
+                        onChange={(e) => setEditCbeAccount(e.target.value.replace(/[^0-9\s\-]/g, ''))}
+                        placeholder="1000123456789"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        Masked: <span className="font-mono">{participant.cbeAccountMasked || 'Not set'}</span>
+                      </p>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1726,7 +1785,17 @@ export function ParticipantPortal({
             </div>
           )}
 
-          {tab === 'bot' && <TelegramBotSimulator user={user} defaultTelegramId={participant.telegramUserId} />}
+          {tab === 'bot' && (
+            <Suspense
+              fallback={
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500">
+                  Loading Telegram Bot Console...
+                </div>
+              }
+            >
+              <TelegramBotSimulator user={user} defaultTelegramId={participant.telegramUserId} />
+            </Suspense>
+          )}
         </main>
       </div>
     </div>

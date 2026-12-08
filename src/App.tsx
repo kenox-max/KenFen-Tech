@@ -3,14 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { AdminConsole } from './components/AdminConsole.tsx';
 import { AuthLanding } from './components/AuthLanding.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { ParticipantPortal } from './components/ParticipantPortal.tsx';
-import { RegistrationWizard } from './components/RegistrationWizard.tsx';
 import { ToastProvider } from './components/ToastProvider.tsx';
 import {
   auth,
@@ -26,6 +23,24 @@ import {
   Participant,
   PlatformSettings,
 } from './types/platform.ts';
+
+const AdminConsole = lazy(() =>
+  import('./components/AdminConsole.tsx').then((m) => ({ default: m.AdminConsole })),
+);
+const ParticipantPortal = lazy(() =>
+  import('./components/ParticipantPortal.tsx').then((m) => ({ default: m.ParticipantPortal })),
+);
+const RegistrationWizard = lazy(() =>
+  import('./components/RegistrationWizard.tsx').then((m) => ({ default: m.RegistrationWizard })),
+);
+
+function ScreenLoader({ label = 'Loading KenFen-Tech Platform...' }: { label?: string }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 text-sm">
+      {label}
+    </div>
+  );
+}
 
 function KenFenAppShell() {
   const [user, setUser] = useState<User | null>(null);
@@ -43,6 +58,9 @@ function KenFenAppShell() {
   const [workspaceMode, setWorkspaceMode] = useState<'participant' | 'admin'>('participant');
   const [darkMode, setDarkMode] = useState(false);
 
+  const loadedUidRef = useRef<string | null>(null);
+  const settingsLoadedRef = useRef(false);
+
   const toggleDark = useCallback(() => {
     setDarkMode((prev) => {
       const next = !prev;
@@ -51,16 +69,22 @@ function KenFenAppShell() {
     });
   }, []);
 
-  const loadSessionContext = useCallback(async (currentUser: User) => {
-    setProfileLoading(true);
+  const loadSessionContext = useCallback(async (currentUser: User, options?: { silent?: boolean }) => {
+    const isInitialForUser = !options?.silent && loadedUidRef.current !== currentUser.uid;
+    if (isInitialForUser) {
+      setProfileLoading(true);
+    }
     try {
       const [partSnap, adminSnap, loadedSettings] = await Promise.all([
         getDoc(doc(db, 'participants', currentUser.uid)),
         getDoc(doc(db, 'admins', currentUser.uid)),
-        getPlatformSettings(),
+        settingsLoadedRef.current ? Promise.resolve(null) : getPlatformSettings(),
       ]);
 
-      setSettings(loadedSettings);
+      if (loadedSettings) {
+        setSettings(loadedSettings);
+        settingsLoadedRef.current = true;
+      }
 
       let resolvedRole: AdminRole | null = null;
       if (currentUser.email === BOOTSTRAPPED_SUPER_ADMIN_EMAIL && currentUser.emailVerified) {
@@ -79,14 +103,19 @@ function KenFenAppShell() {
         setParticipant(null);
       }
 
-      if (resolvedRole && !partSnap.exists()) {
+      if (isInitialForUser && resolvedRole && !partSnap.exists()) {
         setWorkspaceMode('admin');
       }
+      loadedUidRef.current = currentUser.uid;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to load session profile.';
-      setAuthError(msg);
+      if (!options?.silent) {
+        const msg = err instanceof Error ? err.message : 'Unable to load session profile.';
+        setAuthError(msg);
+      }
     } finally {
-      setProfileLoading(false);
+      if (isInitialForUser) {
+        setProfileLoading(false);
+      }
     }
   }, []);
 
@@ -97,10 +126,14 @@ function KenFenAppShell() {
         setUser(firebaseUser);
         setAuthReady(true);
         if (firebaseUser) {
-          void loadSessionContext(firebaseUser);
+          if (loadedUidRef.current !== firebaseUser.uid) {
+            void loadSessionContext(firebaseUser);
+          }
         } else {
+          loadedUidRef.current = null;
           setParticipant(null);
           setAdminRole(null);
+          setProfileLoading(false);
         }
       },
       (err) => {
@@ -125,15 +158,17 @@ function KenFenAppShell() {
 
   async function handleSignOut() {
     await signOut(auth);
+    loadedUidRef.current = null;
     setWorkspaceMode('participant');
   }
 
+  const handleRefreshParticipantSilent = useCallback(async () => {
+    if (!user) return;
+    await loadSessionContext(user, { silent: true });
+  }, [loadSessionContext, user]);
+
   if (!authReady || (user && profileLoading)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 text-sm">
-        Loading KenFen-Tech Platform...
-      </div>
-    );
+    return <ScreenLoader />;
   }
 
   if (!user) {
@@ -150,20 +185,22 @@ function KenFenAppShell() {
 
   if (adminRole && (workspaceMode === 'admin' || !participant)) {
     return (
-      <AdminConsole
-        user={user}
-        adminRole={adminRole}
-        settings={settings}
-        hasParticipantProfile={Boolean(participant)}
-        darkMode={darkMode}
-        onToggleDark={toggleDark}
-        onOpenParticipant={() => setWorkspaceMode('participant')}
-        onSettingsUpdated={async () => {
-          const next = await getPlatformSettings();
-          setSettings(next);
-        }}
-        onSignOut={() => void handleSignOut()}
-      />
+      <Suspense fallback={<ScreenLoader label="Loading Admin Console..." />}>
+        <AdminConsole
+          user={user}
+          adminRole={adminRole}
+          settings={settings}
+          hasParticipantProfile={Boolean(participant)}
+          darkMode={darkMode}
+          onToggleDark={toggleDark}
+          onOpenParticipant={() => setWorkspaceMode('participant')}
+          onSettingsUpdated={async () => {
+            const next = await getPlatformSettings();
+            setSettings(next);
+          }}
+          onSignOut={() => void handleSignOut()}
+        />
+      </Suspense>
     );
   }
 
@@ -200,30 +237,34 @@ function KenFenAppShell() {
 
   if (!participant) {
     return (
-      <RegistrationWizard
-        user={user}
-        settings={settings}
-        onRegistered={(created) => {
-          setParticipant(created);
-          void loadSessionContext(user);
-        }}
-        onSignOut={() => void handleSignOut()}
-      />
+      <Suspense fallback={<ScreenLoader label="Loading Registration..." />}>
+        <RegistrationWizard
+          user={user}
+          settings={settings}
+          onRegistered={(created) => {
+            setParticipant(created);
+            void loadSessionContext(user, { silent: true });
+          }}
+          onSignOut={() => void handleSignOut()}
+        />
+      </Suspense>
     );
   }
 
   return (
-    <ParticipantPortal
-      user={user}
-      participant={participant}
-      settings={settings}
-      isAdmin={Boolean(adminRole)}
-      darkMode={darkMode}
-      onToggleDark={toggleDark}
-      onOpenAdmin={() => setWorkspaceMode('admin')}
-      onRefreshParticipant={() => loadSessionContext(user)}
-      onSignOut={() => void handleSignOut()}
-    />
+    <Suspense fallback={<ScreenLoader label="Loading Participant Portal..." />}>
+      <ParticipantPortal
+        user={user}
+        participant={participant}
+        settings={settings}
+        isAdmin={Boolean(adminRole)}
+        darkMode={darkMode}
+        onToggleDark={toggleDark}
+        onOpenAdmin={() => setWorkspaceMode('admin')}
+        onRefreshParticipant={handleRefreshParticipantSilent}
+        onSignOut={() => void handleSignOut()}
+      />
+    </Suspense>
   );
 }
 

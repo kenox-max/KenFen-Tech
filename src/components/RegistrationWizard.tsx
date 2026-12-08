@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { User } from 'firebase/auth';
-import { ETHIOPIAN_CITIES, normalizeCbeAccountNumber } from '../shared/ethiopia.ts';
+import { ETHIOPIAN_CITIES, normalizeCbeAccountNumber, normalizeEthiopianPhoneToE164 } from '../shared/ethiopia.ts';
 import { registerPermanentParticipant } from '../services/platformService.ts';
 import { Participant, PlatformSettings } from '../types/platform.ts';
 import { CameraPoseCapture, CapturedKycPhotosPayload } from './CameraPoseCapture.tsx';
@@ -29,12 +29,19 @@ export function RegistrationWizard({
   const [cbeAccountRaw, setCbeAccountRaw] = useState('');
   const [phoneRaw, setPhoneRaw] = useState('');
   const [city, setCity] = useState<string>('Addis Ababa');
-  const [telegramUserId, setTelegramUserId] = useState('');
   const [telegramUsername, setTelegramUsername] = useState('');
   const [referralCodeUsed, setReferralCodeUsed] = useState('');
   const [capturedLocation, setCapturedLocation] = useState<CapturedLocationPayload | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+
+  const handleLocationCaptured = useCallback((loc: CapturedLocationPayload) => {
+    setCapturedLocation(loc);
+  }, []);
+
+  const handleLocationClosed = useCallback((status: 'disabled' | 'unavailable') => {
+    setCapturedLocation({ lat: 0, lng: 0, accuracyMeters: 0, capturedAt: '', status });
+  }, []);
 
   function handleContinueToCamera(e: React.FormEvent) {
     e.preventDefault();
@@ -50,12 +57,11 @@ export function RegistrationWizard({
       });
       return;
     }
-    const cleanTgId = telegramUserId.replace(/[^0-9]/g, '').trim();
-    if (!/^[0-9]{4,20}$/.test(cleanTgId)) {
+    if (!normalizeEthiopianPhoneToE164(phoneRaw)) {
       pushToast({
         type: 'error',
-        title: 'Valid Telegram User ID required',
-        description: 'Enter your 4 to 20 digit numeric Telegram ID.',
+        title: 'Valid contact phone required',
+        description: 'Enter your Ethiopian mobile number (e.g. +251911234567 or 0911234567). No SMS verification is required.',
       });
       return;
     }
@@ -70,7 +76,6 @@ export function RegistrationWizard({
         email: user.email || '',
         fullName,
         city,
-        telegramUserId,
         telegramUsername,
         phoneRaw,
         cbeAccountRaw,
@@ -140,7 +145,7 @@ export function RegistrationWizard({
                   Privacy Notice ({settings.privacyVersion})
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  We collect your full legal name, CBE bank account number, city, Telegram User ID, device location (when enabled), and live camera identity photos (face, left ear, right ear, and portrait) inside an isolated private vault accessible only to you and authorized KenFen-Tech staff for verification and ETB payouts. You may request account deletion from your Profile at any time.
+                  We collect your full legal name, contact phone number, CBE bank account number, city, device location (when enabled), and live camera identity photos (face, left ear, right ear, and portrait) inside an isolated private vault accessible only to you and authorized KenFen-Tech staff for verification and ETB payouts. You may request account deletion from your Profile at any time.
                 </p>
               </div>
             </div>
@@ -246,17 +251,19 @@ export function RegistrationWizard({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Numeric Telegram User ID *
+                  Contact Phone Number *
                 </label>
                 <input
-                  type="text"
+                  type="tel"
                   required
-                  pattern="[0-9]{4,20}"
-                  value={telegramUserId}
-                  onChange={(e) => setTelegramUserId(e.target.value.replace(/[^0-9]/g, ''))}
-                  placeholder="e.g. 512904321"
+                  value={phoneRaw}
+                  onChange={(e) => setPhoneRaw(e.target.value)}
+                  placeholder="+251 911 234 567 or 0911234567"
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Required for participant contact. No verification code needed.
+                </p>
               </div>
 
               <div>
@@ -273,20 +280,7 @@ export function RegistrationWizard({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Contact Phone (Optional, No Verification)
-                </label>
-                <input
-                  type="tel"
-                  value={phoneRaw}
-                  onChange={(e) => setPhoneRaw(e.target.value)}
-                  placeholder="+251 911 234 567"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Referral Code (Optional)
                 </label>
@@ -304,10 +298,8 @@ export function RegistrationWizard({
             <LocationTrackerCard
               initialLocation={capturedLocation}
               autoCapture={true}
-              onLocationCaptured={(loc) => setCapturedLocation(loc)}
-              onLocationClosed={(status) =>
-                setCapturedLocation({ lat: 0, lng: 0, accuracyMeters: 0, capturedAt: '', status })
-              }
+              onLocationCaptured={handleLocationCaptured}
+              onLocationClosed={handleLocationClosed}
             />
 
             <div className="flex items-center justify-between pt-3">

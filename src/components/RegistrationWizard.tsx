@@ -228,7 +228,7 @@ export function RegistrationWizard({
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100"
                 />
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Commercial Bank of Ethiopia account for ETB payouts.
+                  Commercial Bank of Ethiopia account registered in your full legal name for ETB payouts &amp; admin approval.
                 </p>
               </div>
 

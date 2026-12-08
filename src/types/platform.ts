@@ -31,6 +31,7 @@ export interface AdminUser {
 
 export type LocationStatus = 'captured' | 'disabled' | 'unavailable';
 export type KycPhotoStatus = 'not_submitted' | 'pending_review' | 'approved' | 'retake_requested';
+export type CbeAccountStatus = 'pending_review' | 'approved' | 'rejected';
 
 export interface Participant {
   uid: string;
@@ -42,7 +43,9 @@ export interface Participant {
   phoneNumberMasked: string;
   phoneVerified: boolean;
   phoneVerificationMode: 'unverified' | 'development_otp' | 'sms_provider';
+  cbeAccountNumber?: string;
   cbeAccountMasked: string;
+  cbeAccountStatus?: CbeAccountStatus;
   locationStatus: LocationStatus;
   kycPhotoStatus: KycPhotoStatus;
   accountStatus: AccountStatus;
@@ -176,6 +179,7 @@ export interface WithdrawalRequest {
   amountCents: number;
   method: WithdrawalMethod;
   accountLabel: string;
+  accountNumber?: string;
   accountNumberMasked: string;
   status: WithdrawalStatus;
   paymentReference: string;

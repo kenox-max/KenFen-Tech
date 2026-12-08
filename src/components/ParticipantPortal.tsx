@@ -187,9 +187,10 @@ export function ParticipantPortal({
       setFraudAlerts(data.fraudAlerts);
       setPrivatePii(data.privatePii);
       setPhotos(data.photos);
-      if (data.privatePii?.cbeAccountNumber) {
-        setEditCbeAccount(data.privatePii.cbeAccountNumber);
-        setWAccountNumber((prev) => prev || data.privatePii?.cbeAccountNumber || '');
+      const resolvedCbe = participant.cbeAccountNumber || data.privatePii?.cbeAccountNumber || '';
+      if (resolvedCbe) {
+        setEditCbeAccount(resolvedCbe);
+        setWAccountNumber((prev) => prev || resolvedCbe);
       }
       if (data.privatePii?.phoneE164) {
         setEditPhone(data.privatePii.phoneE164);
@@ -573,7 +574,8 @@ export function ParticipantPortal({
               <p className="font-medium text-slate-900 dark:text-slate-100 truncate">{participant.fullName}</p>
               <p className="font-mono text-slate-500 dark:text-slate-400 truncate">{participant.participantId}</p>
               <p className="text-slate-500 dark:text-slate-400 truncate">
-                {participant.city} · CBE {participant.cbeAccountMasked || '—'}
+                {participant.city} · CBE{' '}
+                {participant.cbeAccountNumber || privatePii?.cbeAccountNumber || participant.cbeAccountMasked || '—'}
               </p>
             </div>
           </div>
@@ -716,11 +718,34 @@ export function ParticipantPortal({
                     )}
                   </p>
                   <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    CBE {participant.cbeAccountMasked || 'Not set'} ·{' '}
-                    {participant.locationStatus === 'captured' ? 'Location Active' : 'Location Off'}
+                    CBE {participant.cbeAccountNumber || privatePii?.cbeAccountNumber || participant.cbeAccountMasked || 'Not set'} (
+                    {(participant.cbeAccountStatus || 'pending_review') === 'approved'
+                      ? 'Approved'
+                      : (participant.cbeAccountStatus || 'pending_review') === 'rejected'
+                        ? 'Rejected'
+                        : 'Pending'}
+                    ) · {participant.locationStatus === 'captured' ? 'Location Active' : 'Location Off'}
                   </p>
                 </div>
               </div>
+
+              {participant.cbeAccountStatus === 'rejected' && (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-rose-900 dark:text-rose-200 space-y-0.5">
+                    <p className="font-semibold">CBE Bank Account Rejected — Update Required</p>
+                    <p>
+                      Admin review could not match your CBE account to your full legal name. Check Notifications and update your CBE number in Profile.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('profile')}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
+                  >
+                    Update CBE Account
+                  </button>
+                </div>
+              )}
 
               {/* Automatic Device Location Check / Prompt */}
               <LocationTrackerCard
@@ -1209,6 +1234,29 @@ export function ParticipantPortal({
                     <span className="font-mono">{formatEtbCents(settings.minWithdrawalCents)}</span> · Hold period:{' '}
                     <span className="font-mono">{settings.withdrawalHoldHours}h</span>.
                   </p>
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Saved CBE:{' '}
+                      <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                        {participant.cbeAccountNumber || privatePii?.cbeAccountNumber || participant.cbeAccountMasked || 'Not set'}
+                      </span>
+                    </span>
+                    <span
+                      className={`font-medium ${
+                        (participant.cbeAccountStatus || 'pending_review') === 'approved'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : (participant.cbeAccountStatus || 'pending_review') === 'rejected'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {(participant.cbeAccountStatus || 'pending_review') === 'approved'
+                        ? 'CBE Approved'
+                        : (participant.cbeAccountStatus || 'pending_review') === 'rejected'
+                          ? 'CBE Rejected'
+                          : 'CBE Pending Review'}
+                    </span>
+                  </div>
 
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -1277,8 +1325,13 @@ export function ParticipantPortal({
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
                     />
                     <p className="text-[11px] text-slate-500 mt-1">
-                      Only the masked suffix is stored in payment records for security.
+                      Your full payout account is visible only to you and authorized KenFen-Tech finance admins for verification.
                     </p>
+                    {participant.cbeAccountMasked && !(participant.cbeAccountNumber || privatePii?.cbeAccountNumber) && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                        Legacy account note: enter your full CBE number above or save it once in Profile so admins can verify it.
+                      </p>
+                    )}
                   </div>
 
                   <button
@@ -1315,7 +1368,8 @@ export function ParticipantPortal({
                             <tr key={w.id}>
                               <td className="py-3 px-4 font-mono">{w.withdrawalRef}</td>
                               <td className="py-3 px-4">
-                                {w.method === 'telebirr' ? 'Telebirr' : 'CBE Birr'} · {w.accountNumberMasked}
+                                {w.method === 'telebirr' ? 'Telebirr' : 'CBE Birr'} ·{' '}
+                                <span className="font-mono tabular-nums">{w.accountNumber || w.accountNumberMasked}</span>
                               </td>
                               <td className="py-3 px-4 text-right font-mono">{formatEtbCents(w.amountCents, locale)}</td>
                               <td className="py-3 px-4">
@@ -1547,8 +1601,32 @@ export function ParticipantPortal({
                         className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono"
                       />
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        Masked: <span className="font-mono">{participant.cbeAccountMasked || 'Not set'}</span>
+                        Saved:{' '}
+                        <span className="font-mono tabular-nums">
+                          {participant.cbeAccountNumber || privatePii?.cbeAccountNumber || participant.cbeAccountMasked || 'Not set'}
+                        </span>{' '}
+                        ·{' '}
+                        <span
+                          className={
+                            (participant.cbeAccountStatus || 'pending_review') === 'approved'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                              : (participant.cbeAccountStatus || 'pending_review') === 'rejected'
+                                ? 'text-rose-600 dark:text-rose-400 font-medium'
+                                : 'text-amber-600 dark:text-amber-400 font-medium'
+                          }
+                        >
+                          {(participant.cbeAccountStatus || 'pending_review') === 'approved'
+                            ? 'Approved by Admin'
+                            : (participant.cbeAccountStatus || 'pending_review') === 'rejected'
+                              ? 'Rejected — update to re-verify'
+                              : 'Pending Admin Review'}
+                        </span>
                       </p>
+                      {participant.cbeAccountMasked && !(participant.cbeAccountNumber || privatePii?.cbeAccountNumber) && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                          Older account: enter your full CBE number above and click Save Permitted Changes so admins can verify it.
+                        </p>
+                      )}
                     </div>
                   </div>
 

@@ -29,6 +29,7 @@ import {
   AdminUser,
   Campaign,
   CampaignStatus,
+  CbeAccountStatus,
   DEFAULT_PLATFORM_SETTINGS,
   FraudAlert,
   KycPhotoStatus,
@@ -216,7 +217,9 @@ export async function registerPermanentParticipant(input: {
     phoneNumberMasked: maskPhoneNumber(e164),
     phoneVerified: false,
     phoneVerificationMode: 'unverified',
+    cbeAccountNumber,
     cbeAccountMasked: maskAccountNumber(cbeAccountNumber),
+    cbeAccountStatus: 'pending_review',
     locationStatus,
     kycPhotoStatus,
     accountStatus: 'active',
@@ -351,7 +354,11 @@ export async function updateParticipantProfile(
       if (!normalizedCbe) {
         throw new Error('CBE account number must contain 10 to 16 digits.');
       }
+      participantPatch.cbeAccountNumber = normalizedCbe;
       participantPatch.cbeAccountMasked = maskAccountNumber(normalizedCbe);
+      if (normalizedCbe !== (existingPii?.cbeAccountNumber || '')) {
+        participantPatch.cbeAccountStatus = 'pending_review';
+      }
       contactPatch.cbeAccountNumber = normalizedCbe;
     }
 
@@ -509,6 +516,59 @@ export async function reviewParticipantKycPhotos(params: {
       actorEmail,
       actorRole,
       action: `kyc_photos_${decision}`,
+      targetType: 'participant',
+      targetId: participant.uid,
+      reason: cleanReason.slice(0, 500),
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `participants/${participant.uid}`);
+  }
+}
+
+export async function reviewParticipantCbeAccount(params: {
+  participant: Participant;
+  decision: Extract<CbeAccountStatus, 'approved' | 'rejected'>;
+  reason: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: string;
+}) {
+  const { participant, decision, reason, actorUid, actorEmail, actorRole } = params;
+  const cleanReason =
+    reason.trim() ||
+    (decision === 'approved'
+      ? 'CBE bank account holder name verified against participant legal name and profile.'
+      : 'CBE account could not be verified against your full legal name. Please update your CBE account number in Profile.');
+  if (decision === 'rejected' && reason.trim().length < 3) {
+    throw new Error('Please enter a clear reason when rejecting a CBE account.');
+  }
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'participants', participant.uid), {
+      cbeAccountStatus: decision,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', makeId('notif')), {
+      recipientUid: participant.uid,
+      category: 'verification',
+      title: decision === 'approved' ? 'CBE Account Approved' : 'CBE Account Verification Rejected',
+      message: cleanReason.slice(0, 500),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'activityEvents', makeId('act')), {
+      participantUid: participant.uid,
+      eventType: `cbe_account_${decision}`,
+      summary: `Admin ${decision === 'approved' ? 'approved' : 'rejected'} CBE account (${participant.cbeAccountMasked}): ${cleanReason}`,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'adminAuditLogs', makeId('audit')), {
+      actorUid,
+      actorEmail,
+      actorRole,
+      action: `cbe_account_${decision}`,
       targetType: 'participant',
       targetId: participant.uid,
       reason: cleanReason.slice(0, 500),
@@ -709,6 +769,7 @@ export async function createWithdrawalRequest(params: {
     amountCents,
     method,
     accountLabel: accountLabel.trim().slice(0, 80),
+    accountNumber: accountNumber.trim().slice(0, 32),
     accountNumberMasked: maskAccountNumber(accountNumber),
     status: 'pending',
     paymentReference: '',
@@ -1525,6 +1586,32 @@ export async function loadParticipantPiiForAdmin(uid: string): Promise<Participa
   }
 }
 
+export async function loadParticipantPiiBatchForAdmin(
+  uids: string[],
+): Promise<{ data: Record<string, ParticipantPrivatePii>; errors: string[] }> {
+  const uniqueUids = [...new Set(uids.filter(Boolean))].slice(0, 200);
+  const entries: Array<[string, ParticipantPrivatePii]> = [];
+  const errors: string[] = [];
+  const CHUNK = 20;
+  for (let i = 0; i < uniqueUids.length; i += CHUNK) {
+    const chunk = uniqueUids.slice(i, i + CHUNK);
+    const settled = await Promise.allSettled(
+      chunk.map(async (uid) => {
+        const snap = await getDoc(doc(db, 'participants', uid, 'private', 'contact'));
+        return snap.exists() ? ([uid, snap.data() as ParticipantPrivatePii] as const) : null;
+      }),
+    );
+    for (const item of settled) {
+      if (item.status === 'fulfilled' && item.value) {
+        entries.push([item.value[0], item.value[1]]);
+      } else if (item.status === 'rejected') {
+        errors.push(item.reason instanceof Error ? item.reason.message : String(item.reason));
+      }
+    }
+  }
+  return { data: Object.fromEntries(entries), errors };
+}
+
 export async function seedDevelopmentData(actor: { uid: string; email: string; role: string }) {
   const batch = writeBatch(db);
 
@@ -1748,7 +1835,9 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
       phoneNumberMasked: maskPhoneNumber(sp.phone),
       phoneVerified: false,
       phoneVerificationMode: 'unverified',
+      cbeAccountNumber: sp.cbe,
       cbeAccountMasked: maskAccountNumber(sp.cbe),
+      cbeAccountStatus: sp.uid === 'dev_part_addis_01' ? 'approved' : 'pending_review',
       locationStatus: hasLoc ? 'captured' : 'disabled',
       kycPhotoStatus: 'not_submitted',
       accountStatus: sp.risk >= 30 ? 'flagged' : 'active',
@@ -1817,6 +1906,7 @@ export async function seedDevelopmentData(actor: { uid: string; email: string; r
     amountCents: 15000,
     method: 'telebirr',
     accountLabel: 'Abebe Bikila Tadesse',
+    accountNumber: '+251911203040',
     accountNumberMasked: '•••• 3040',
     status: 'pending',
     paymentReference: '',

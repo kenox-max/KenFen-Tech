@@ -98,7 +98,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'participantId', 'fullName', 'city', 'telegramUserId', 'telegramUsername',
           'phoneNumberMasked', 'phoneVerified', 'phoneVerificationMode',
-          'cbeAccountMasked', 'locationStatus', 'kycPhotoStatus',
+          'cbeAccountNumber', 'cbeAccountMasked', 'cbeAccountStatus', 'locationStatus', 'kycPhotoStatus',
           'accountStatus', 'activityStatus', 'riskScore', 'riskLevel', 'referralCode', 'referredByUid',
           'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
           'challengesJoinedCount', 'tasksCompletedCount', 'preferredLocale',
@@ -113,7 +113,9 @@ service cloud.firestore {
         && data.phoneNumberMasked is string && data.phoneNumberMasked.size() <= 24
         && data.phoneVerified is bool
         && data.phoneVerificationMode in ['unverified', 'development_otp', 'sms_provider']
+        && (!('cbeAccountNumber' in data) || (data.cbeAccountNumber is string && data.cbeAccountNumber.size() <= 20))
         && data.cbeAccountMasked is string && data.cbeAccountMasked.size() <= 24
+        && (!('cbeAccountStatus' in data) || data.cbeAccountStatus in ['pending_review', 'approved', 'rejected'])
         && data.locationStatus in ['captured', 'disabled', 'unavailable']
         && data.kycPhotoStatus in ['not_submitted', 'pending_review', 'approved', 'retake_requested']
         && data.accountStatus in ['active', 'flagged', 'suspended', 'banned', 'deletion_requested']
@@ -317,7 +319,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'withdrawalRef', 'participantUid', 'participantId', 'participantName',
-          'amountCents', 'method', 'accountLabel', 'accountNumberMasked', 'status',
+          'amountCents', 'method', 'accountLabel', 'accountNumber', 'accountNumberMasked', 'status',
           'paymentReference', 'actualPaymentDate', 'rejectionReason', 'processedByUid',
           'createdAt', 'updatedAt'
         ])
@@ -328,6 +330,7 @@ service cloud.firestore {
         && data.amountCents is int && data.amountCents > 0
         && data.method in ['telebirr', 'cbe_birr']
         && data.accountLabel is string && data.accountLabel.size() >= 2 && data.accountLabel.size() <= 80
+        && (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 32))
         && data.accountNumberMasked is string && data.accountNumberMasked.size() >= 4 && data.accountNumberMasked.size() <= 32
         && data.status in ['pending', 'approved', 'paid', 'rejected']
         && data.paymentReference is string && data.paymentReference.size() <= 80
@@ -501,6 +504,8 @@ service cloud.firestore {
             && incoming().activityStatus == 'new'
             && incoming().phoneVerified == false
             && incoming().phoneNumberMasked.size() >= 4
+            && incoming().cbeAccountNumber.size() >= 10
+            && incoming().cbeAccountStatus == 'pending_review'
             && incoming().kycPhotoStatus in ['not_submitted', 'pending_review']
           )
         )
@@ -515,17 +520,23 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Admin full operational update (balances, risk, status, moderation, KYC photo review)
+          // Admin full operational update (balances, risk, status, moderation, KYC photo review, CBE approval)
           (isAnyAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'accountStatus', 'activityStatus', 'riskScore', 'riskLevel',
             'availableBalanceCents', 'pendingBalanceCents', 'lifetimeEarningsCents',
             'challengesJoinedCount', 'tasksCompletedCount', 'phoneVerified',
-            'phoneVerificationMode', 'kycPhotoStatus', 'lastActivityAt', 'updatedAt'
+            'phoneVerificationMode', 'cbeAccountStatus', 'kycPhotoStatus', 'lastActivityAt', 'updatedAt'
           ])) ||
           // Owner Action 1: Update permitted profile, contact phone & CBE bank account fields
-          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'city', 'telegramUsername', 'preferredLocale', 'cbeAccountMasked', 'phoneNumberMasked', 'lastActivityAt', 'updatedAt'
-          ])) ||
+          (isOwner(uid)
+            && (
+              !('cbeAccountStatus' in incoming())
+              || ('cbeAccountStatus' in existing() && incoming().cbeAccountStatus == existing().cbeAccountStatus)
+              || incoming().cbeAccountStatus == 'pending_review'
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'city', 'telegramUsername', 'preferredLocale', 'cbeAccountNumber', 'cbeAccountMasked', 'cbeAccountStatus', 'phoneNumberMasked', 'lastActivityAt', 'updatedAt'
+            ])) ||
           // Owner Action 2: Update tracked geolocation status & verification photo submission status
           (isOwner(uid)
             && (incoming().kycPhotoStatus == existing().kycPhotoStatus || incoming().kycPhotoStatus in ['not_submitted', 'pending_review'])

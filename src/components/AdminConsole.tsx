@@ -7,10 +7,12 @@ import {
   Briefcase,
   Camera,
   CheckCircle2,
+  Copy,
   CreditCard,
   Database,
   Download,
   FileCheck2,
+  Landmark,
   LogOut,
   MapPin,
   Moon,
@@ -29,12 +31,14 @@ import {
   fetchAllAdminCollections,
   formatTimestamp,
   loadParticipantPhotos,
+  loadParticipantPiiBatchForAdmin,
   loadParticipantPiiForAdmin,
   moderateParticipant,
   processWithdrawalTransaction,
   qualifyAndRewardReferral,
   replySupportTicket,
   resolveFraudAlert,
+  reviewParticipantCbeAccount,
   reviewParticipantKycPhotos,
   reviewSubmissionTransaction,
   savePlatformSettings,
@@ -51,6 +55,7 @@ import {
   AdminUser,
   Campaign,
   CampaignStatus,
+  CbeAccountStatus,
   FraudAlert,
   Participant,
   ParticipantPhotos,
@@ -122,17 +127,22 @@ export function AdminConsole({
   const [cityFilter, setCityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [photoFilter, setPhotoFilter] = useState('all');
+  const [cbeFilter, setCbeFilter] = useState('all');
   const [riskFilter, setRiskFilter] = useState('all');
   const [crmPage, setCrmPage] = useState(1);
+  const [piiMap, setPiiMap] = useState<Record<string, ParticipantPrivatePii>>({});
 
   // Selected Participant Detail Drawer
   const [selectedParticipant, setSelectedParticipant] = useState<Participant | null>(null);
   const [selectedPii, setSelectedPii] = useState<ParticipantPrivatePii | null>(null);
+  const [piiError, setPiiError] = useState<string | null>(null);
   const [selectedPhotos, setSelectedPhotos] = useState<ParticipantPhotos | null>(null);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [zoomedPhoto, setZoomedPhoto] = useState<{ label: string; src: string } | null>(null);
   const [photoReviewNote, setPhotoReviewNote] = useState('');
   const [reviewingPhotos, setReviewingPhotos] = useState(false);
+  const [cbeReviewNote, setCbeReviewNote] = useState('');
+  const [reviewingCbe, setReviewingCbe] = useState(false);
   const [modStatus, setModStatus] = useState<AccountStatus>('active');
   const [modReason, setModReason] = useState('');
   const [modNotes, setModNotes] = useState('');
@@ -176,6 +186,8 @@ export function AdminConsole({
   const [staffRole, setStaffRole] = useState<AdminRole>('task_reviewer');
   const [ticketReplyMap, setTicketReplyMap] = useState<Record<string, string>>({});
 
+  const canReadFullPii = adminRole === 'super_admin' || adminRole === 'payment_manager';
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
@@ -194,6 +206,21 @@ export function AdminConsole({
       if (data.campaigns.length > 0) {
         setTaskCampId((prev) => prev || data.campaigns[0].id);
       }
+      if (canReadFullPii) {
+        const uids = [
+          ...data.participants.map((p) => p.uid),
+          ...data.withdrawals.map((w) => w.participantUid),
+        ];
+        const { data: loadedPii, errors: piiErrors } = await loadParticipantPiiBatchForAdmin(uids);
+        setPiiMap(loadedPii);
+        if (piiErrors.length > 0) {
+          pushToast({
+            type: 'error',
+            title: 'Some private CBE/phone records could not be read',
+            description: piiErrors[0],
+          });
+        }
+      }
     } catch (err) {
       pushToast({
         type: 'error',
@@ -203,7 +230,7 @@ export function AdminConsole({
     } finally {
       setLoading(false);
     }
-  }, [pushToast]);
+  }, [canReadFullPii, pushToast]);
 
   useEffect(() => {
     void loadAll();
@@ -292,25 +319,36 @@ export function AdminConsole({
     }));
   }, [enrichedParticipants]);
 
+  const participantByUid = useMemo(() => {
+    const map = new Map<string, Participant>();
+    participants.forEach((p) => map.set(p.uid, p));
+    return map;
+  }, [participants]);
+
   const filteredCrmParticipants = useMemo(() => {
     const q = crmSearch.trim().toLowerCase();
     return enrichedParticipants.filter((p) => {
+      const pii = piiMap[p.uid];
       if (q) {
         const hit =
           p.participantId.toLowerCase().includes(q) ||
           p.fullName.toLowerCase().includes(q) ||
           p.telegramUsername.toLowerCase().includes(q) ||
           (p.phoneNumberMasked || '').toLowerCase().includes(q) ||
-          (p.cbeAccountMasked || '').toLowerCase().includes(q);
+          (pii?.phoneE164 || '').toLowerCase().includes(q) ||
+          (p.cbeAccountMasked || '').toLowerCase().includes(q) ||
+          (p.cbeAccountNumber || '').toLowerCase().includes(q) ||
+          (pii?.cbeAccountNumber || '').toLowerCase().includes(q);
         if (!hit) return false;
       }
       if (cityFilter !== 'all' && p.city !== cityFilter) return false;
       if (statusFilter !== 'all' && p.accountStatus !== statusFilter) return false;
       if (photoFilter !== 'all' && (p.kycPhotoStatus || 'not_submitted') !== photoFilter) return false;
+      if (cbeFilter !== 'all' && (p.cbeAccountStatus || 'pending_review') !== cbeFilter) return false;
       if (riskFilter !== 'all' && p.riskLevel !== riskFilter) return false;
       return true;
     });
-  }, [enrichedParticipants, crmSearch, cityFilter, statusFilter, photoFilter, riskFilter]);
+  }, [enrichedParticipants, piiMap, crmSearch, cityFilter, statusFilter, photoFilter, cbeFilter, riskFilter]);
 
   const PAGE_SIZE = 10;
   const totalCrmPages = Math.max(1, Math.ceil(filteredCrmParticipants.length / PAGE_SIZE));
@@ -321,10 +359,12 @@ export function AdminConsole({
     setModStatus(p.accountStatus);
     setModReason('');
     setPhotoReviewNote('');
-    setSelectedPii(null);
+    setCbeReviewNote('');
+    setSelectedPii(piiMap[p.uid] ?? null);
+    setPiiError(null);
     setSelectedPhotos(null);
     setZoomedPhoto(null);
-    setModNotes('');
+    setModNotes(piiMap[p.uid]?.moderationNotes || '');
     setLoadingPhotos(true);
 
     const [piiResult, photosResult] = await Promise.allSettled([
@@ -332,14 +372,63 @@ export function AdminConsole({
       loadParticipantPhotos(p.uid),
     ]);
 
-    if (piiResult.status === 'fulfilled' && piiResult.value) {
-      setSelectedPii(piiResult.value);
-      setModNotes(piiResult.value.moderationNotes || '');
+    if (piiResult.status === 'fulfilled') {
+      if (piiResult.value) {
+        setSelectedPii(piiResult.value);
+        setModNotes(piiResult.value.moderationNotes || '');
+        setPiiMap((prev) => ({ ...prev, [p.uid]: piiResult.value! }));
+      }
+    } else {
+      setPiiError(
+        canReadFullPii
+          ? piiResult.reason instanceof Error
+            ? piiResult.reason.message
+            : 'Unable to load private contact record.'
+          : 'Full CBE account number & phone are restricted to Super Admin and Payment Manager roles.',
+      );
     }
     if (photosResult.status === 'fulfilled') {
       setSelectedPhotos(photosResult.value);
     }
     setLoadingPhotos(false);
+  }
+
+  async function handleCbeReview(decision: Extract<CbeAccountStatus, 'approved' | 'rejected'>) {
+    if (!selectedParticipant) return;
+    if (decision === 'rejected' && cbeReviewNote.trim().length < 3) {
+      pushToast({
+        type: 'error',
+        title: 'Rejection reason required',
+        description: 'Enter why the CBE account was rejected (e.g. account holder name does not match).',
+      });
+      return;
+    }
+    setReviewingCbe(true);
+    try {
+      await reviewParticipantCbeAccount({
+        participant: selectedParticipant,
+        decision,
+        reason: cbeReviewNote,
+        actorUid: user.uid,
+        actorEmail: user.email || '',
+        actorRole: adminRole,
+      });
+      setSelectedParticipant((prev) => (prev ? { ...prev, cbeAccountStatus: decision } : prev));
+      setCbeReviewNote('');
+      pushToast({
+        type: 'success',
+        title: decision === 'approved' ? 'CBE account approved' : 'CBE account rejected',
+      });
+      await loadAll();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'CBE review failed',
+        description: err instanceof Error ? err.message : 'Unable to save CBE review decision.',
+      });
+    } finally {
+      setReviewingCbe(false);
+    }
   }
 
   async function handlePhotoReview(decision: 'approved' | 'retake_requested') {
@@ -791,7 +880,7 @@ export function AdminConsole({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
                   <div className="lg:col-span-2 relative">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                     <input
@@ -801,7 +890,7 @@ export function AdminConsole({
                         setCrmSearch(e.target.value);
                         setCrmPage(1);
                       }}
-                      placeholder="Search ID, name, phone, Telegram username..."
+                      placeholder="Search ID, name, phone, full CBE account..."
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2 text-xs"
                     />
                   </div>
@@ -836,6 +925,20 @@ export function AdminConsole({
                     <option value="suspended">Suspended</option>
                     <option value="banned">Banned</option>
                     <option value="deletion_requested">Deletion Requested</option>
+                  </select>
+
+                  <select
+                    value={cbeFilter}
+                    onChange={(e) => {
+                      setCbeFilter(e.target.value);
+                      setCrmPage(1);
+                    }}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  >
+                    <option value="all">All CBE Statuses</option>
+                    <option value="pending_review">CBE Pending Review</option>
+                    <option value="approved">CBE Approved</option>
+                    <option value="rejected">CBE Rejected</option>
                   </select>
 
                   <select
@@ -875,7 +978,7 @@ export function AdminConsole({
                         <th className="py-2.5 px-3 font-medium">ID</th>
                         <th className="py-2.5 px-3 font-medium">Full Name</th>
                         <th className="py-2.5 px-3 font-medium">Telegram &amp; Phone</th>
-                        <th className="py-2.5 px-3 font-medium">CBE &amp; Location</th>
+                        <th className="py-2.5 px-3 font-medium">CBE Account &amp; Approval</th>
                         <th className="py-2.5 px-3 font-medium">Photo KYC</th>
                         <th className="py-2.5 px-3 font-medium">City</th>
                         <th className="py-2.5 px-3 font-medium text-right">Tasks</th>
@@ -892,32 +995,73 @@ export function AdminConsole({
                           </td>
                         </tr>
                       ) : (
-                        pagedCrmParticipants.map((p) => (
-                          <tr
-                            key={p.uid}
-                            onClick={() => void handleInspectParticipant(p)}
-                            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                          >
-                            <td className="py-2.5 px-3 font-mono text-emerald-700 dark:text-emerald-400">
-                              {p.participantId}
-                            </td>
-                            <td className="py-2.5 px-3 font-medium">{p.fullName}</td>
-                            <td className="py-2.5 px-3 font-mono text-slate-500">
-                              {p.telegramUsername ? `@${p.telegramUsername}` : '—'} · {p.phoneNumberMasked || '—'}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
-                              {p.cbeAccountMasked || '—'} · {p.locationStatus === 'captured' ? 'GPS' : 'Off'}
-                            </td>
-                            <td className="py-2.5 px-3 capitalize">
-                              {(p.kycPhotoStatus || 'not_submitted').replace('_', ' ')}
-                            </td>
-                            <td className="py-2.5 px-3">{p.city}</td>
-                            <td className="py-2.5 px-3 text-right font-mono">{p.tasksCompletedCount}</td>
-                            <td className="py-2.5 px-3 text-right font-mono">{formatEtbCents(p.lifetimeEarningsCents)}</td>
-                            <td className="py-2.5 px-3">{p.accountStatus}</td>
-                            <td className="py-2.5 px-3 text-right font-mono">{p.riskScore}</td>
-                          </tr>
-                        ))
+                        pagedCrmParticipants.map((p) => {
+                          const pii = piiMap[p.uid];
+                          const fullCbe = p.cbeAccountNumber || pii?.cbeAccountNumber;
+                          const cbeStatus = p.cbeAccountStatus || 'pending_review';
+                          return (
+                            <tr
+                              key={p.uid}
+                              onClick={() => void handleInspectParticipant(p)}
+                              className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                            >
+                              <td className="py-2.5 px-3 font-mono text-emerald-700 dark:text-emerald-400">
+                                {p.participantId}
+                              </td>
+                              <td className="py-2.5 px-3 font-medium">{p.fullName}</td>
+                              <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
+                                {p.telegramUsername ? `@${p.telegramUsername}` : '—'} ·{' '}
+                                {pii?.phoneE164 || p.phoneNumberMasked || '—'}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center gap-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                                  <span>
+                                    {fullCbe || (p.cbeAccountMasked ? `${p.cbeAccountMasked} (legacy masked)` : '—')}
+                                  </span>
+                                  {fullCbe && (
+                                    <button
+                                      type="button"
+                                      title="Copy full CBE account number"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void navigator.clipboard.writeText(fullCbe);
+                                        pushToast({ type: 'success', title: 'CBE number copied', description: fullCbe });
+                                      }}
+                                      className="p-0.5 rounded text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                                <p
+                                  className={`text-[11px] font-medium ${
+                                    cbeStatus === 'approved'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : cbeStatus === 'rejected'
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                >
+                                  {cbeStatus === 'approved'
+                                    ? 'CBE Approved'
+                                    : cbeStatus === 'rejected'
+                                      ? 'CBE Rejected'
+                                      : 'CBE Pending Review'}
+                                  {' · '}
+                                  {p.locationStatus === 'captured' ? 'GPS' : 'GPS Off'}
+                                </p>
+                              </td>
+                              <td className="py-2.5 px-3 capitalize">
+                                {(p.kycPhotoStatus || 'not_submitted').replace('_', ' ')}
+                              </td>
+                              <td className="py-2.5 px-3">{p.city}</td>
+                              <td className="py-2.5 px-3 text-right font-mono">{p.tasksCompletedCount}</td>
+                              <td className="py-2.5 px-3 text-right font-mono">{formatEtbCents(p.lifetimeEarningsCents)}</td>
+                              <td className="py-2.5 px-3">{p.accountStatus}</td>
+                              <td className="py-2.5 px-3 text-right font-mono">{p.riskScore}</td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -972,13 +1116,12 @@ export function AdminConsole({
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <div className="lg:col-span-5 space-y-4">
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
-                        <h4 className="font-semibold text-sm">Authorized Personal, CBE &amp; Location Info</h4>
-                        <p>
-                          CBE Account:{' '}
-                          <span className="font-mono font-semibold">
-                            {selectedPii?.cbeAccountNumber || selectedParticipant.cbeAccountMasked || 'Not set'}
-                          </span>
-                        </p>
+                        <h4 className="font-semibold text-sm">Authorized Personal &amp; Location Info</h4>
+                        {piiError && (
+                          <p className="rounded border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-2 text-amber-800 dark:text-amber-200">
+                            {piiError}
+                          </p>
+                        )}
                         <p className="flex items-start gap-1.5">
                           <MapPin className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                           <span>
@@ -987,14 +1130,14 @@ export function AdminConsole({
                               {selectedPii?.locationCapturedAt
                                 ? `${selectedPii.locationLat.toFixed(5)}, ${selectedPii.locationLng.toFixed(5)} (±${selectedPii.locationAccuracyMeters}m · ${formatTimestamp(selectedPii.locationCapturedAt)})`
                                 : selectedParticipant.locationStatus === 'captured'
-                                  ? 'Captured (restricted to Super/Payment Admin)'
+                                  ? 'Captured (loading coordinates...)'
                                   : 'Device location not opened / not captured'}
                             </span>
                           </span>
                         </p>
                         <p>
                           Contact Phone:{' '}
-                          <span className="font-mono">
+                          <span className="font-mono font-medium">
                             {selectedPii?.phoneE164 || selectedParticipant.phoneNumberMasked || 'Not provided'}
                           </span>
                         </p>
@@ -1017,6 +1160,109 @@ export function AdminConsole({
                             {formatEtbCents(selectedParticipant.availableBalanceCents)}
                           </span>
                         </p>
+                      </div>
+
+                      {/* CBE Account Ownership Verification & Approval */}
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="font-semibold text-sm flex items-center gap-2">
+                            <Landmark className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                            <span>CBE Account Ownership Verification</span>
+                          </h4>
+                          <span
+                            className={`font-mono font-medium ${
+                              (selectedParticipant.cbeAccountStatus || 'pending_review') === 'approved'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : (selectedParticipant.cbeAccountStatus || 'pending_review') === 'rejected'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {(selectedParticipant.cbeAccountStatus || 'pending_review').replace('_', ' ')}
+                          </span>
+                        </div>
+
+                        {(() => {
+                          const inspectorFullCbe =
+                            selectedParticipant.cbeAccountNumber || selectedPii?.cbeAccountNumber || '';
+                          const hasLegacyMaskedOnly = !inspectorFullCbe && Boolean(selectedParticipant.cbeAccountMasked);
+                          return (
+                            <>
+                              <div className="rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-500">Registered Legal Name</span>
+                                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                    {selectedParticipant.fullName}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-500">Full CBE Account</span>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono font-semibold text-sm tabular-nums text-slate-900 dark:text-slate-100">
+                                      {inspectorFullCbe || selectedParticipant.cbeAccountMasked || 'Not set'}
+                                    </span>
+                                    {inspectorFullCbe && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void navigator.clipboard.writeText(inspectorFullCbe);
+                                          pushToast({
+                                            type: 'success',
+                                            title: 'CBE account copied',
+                                            description: inspectorFullCbe,
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                      >
+                                        <Copy className="w-3 h-3" />
+                                        <span>Copy</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {hasLegacyMaskedOnly && (
+                                <p className="rounded border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-2 text-amber-800 dark:text-amber-200 leading-relaxed">
+                                  This older account only saved the masked suffix ({selectedParticipant.cbeAccountMasked}). Click Reject CBE Account to ask the participant to re-save their full CBE number in Profile, or verify via a new withdrawal/profile update.
+                                </p>
+                              )}
+                            </>
+                          );
+                        })()}
+
+                        <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Look up this CBE account number in CBE or CBE Birr to confirm the bank account holder name matches{' '}
+                          <span className="font-medium text-slate-800 dark:text-slate-200">{selectedParticipant.fullName}</span>{' '}
+                          and their camera verification photos before approving payouts.
+                        </p>
+
+                        <input
+                          type="text"
+                          value={cbeReviewNote}
+                          onChange={(e) => setCbeReviewNote(e.target.value)}
+                          placeholder="Verification note or rejection reason (required to reject)..."
+                          className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
+                        />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={reviewingCbe}
+                            onClick={() => void handleCbeReview('approved')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            Approve CBE Account
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewingCbe}
+                            onClick={() => void handleCbeReview('rejected')}
+                            className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-medium disabled:opacity-50"
+                          >
+                            Reject CBE Account
+                          </button>
+                        </div>
                       </div>
 
                       <form
@@ -1625,30 +1871,94 @@ export function AdminConsole({
               <div>
                 <h2 className="text-lg font-semibold">Manual Withdrawal &amp; Payment Queue</h2>
                 <p className="text-xs text-slate-500">
-                  Disburse Telebirr or CBE Birr transfers manually, then record the real payment reference and date below.
+                  Verify the participant&apos;s full CBE / Telebirr account against their legal name before disbursing ETB, then record the payment reference and date below.
                 </p>
               </div>
               {withdrawals.length === 0 ? (
                 <p className="text-sm text-slate-500">No withdrawal requests recorded.</p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {withdrawals.map((w) => (
-                    <div key={w.id} className="py-4 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <span className="font-mono font-semibold text-sm">{w.withdrawalRef}</span>
-                          <span className="ml-2">
-                            {w.participantName} ({w.participantId}) · {w.method === 'telebirr' ? 'Telebirr' : 'CBE Birr'}{' '}
-                            {w.accountNumberMasked}
+                  {withdrawals.map((w) => {
+                    const p = participantByUid.get(w.participantUid);
+                    const pii = piiMap[w.participantUid];
+                    const fullAccount =
+                      w.accountNumber ||
+                      (w.method === 'cbe_birr'
+                        ? p?.cbeAccountNumber || pii?.cbeAccountNumber
+                        : pii?.phoneE164) ||
+                      w.accountNumberMasked;
+                    const cbeStatus = p?.cbeAccountStatus || 'pending_review';
+                    return (
+                      <div key={w.id} className="py-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-sm">{w.withdrawalRef}</span>
+                              <span>
+                                {w.participantName} ({w.participantId}) · Label: {w.accountLabel}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="font-medium">
+                                {w.method === 'telebirr' ? 'Telebirr' : 'CBE Birr'}:
+                              </span>
+                              <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                                {fullAccount}
+                                {fullAccount && fullAccount.includes('•') ? ' (legacy masked)' : ''}
+                              </span>
+                              {fullAccount && !fullAccount.includes('•') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(fullAccount);
+                                    pushToast({ type: 'success', title: 'Payout account copied', description: fullAccount });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </button>
+                              )}
+                              {w.method === 'cbe_birr' && (
+                                <span
+                                  className={`font-medium ${
+                                    cbeStatus === 'approved'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : cbeStatus === 'rejected'
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-amber-600 dark:text-amber-400'
+                                  }`}
+                                >
+                                  · {cbeStatus === 'approved' ? 'CBE Approved' : cbeStatus === 'rejected' ? 'CBE Rejected' : 'CBE Pending Review'}
+                                </span>
+                              )}
+                              {p && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTab('crm');
+                                    void handleInspectParticipant(p);
+                                  }}
+                                  className="text-emerald-700 dark:text-emerald-400 font-medium hover:underline"
+                                >
+                                  Inspect &amp; Verify CBE / Photos
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <span className="font-mono font-semibold text-sm">
+                            {formatEtbCents(w.amountCents)} · {w.status}
                           </span>
                         </div>
-                        <span className="font-mono font-semibold text-sm">
-                          {formatEtbCents(w.amountCents)} · {w.status}
-                        </span>
-                      </div>
 
-                      {(w.status === 'pending' || w.status === 'approved') && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {w.method === 'cbe_birr' && cbeStatus !== 'approved' && (w.status === 'pending' || w.status === 'approved') && (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                            CBE account has not been approved yet — confirm account holder name matches &ldquo;{w.participantName}&rdquo; and approve CBE in Participant Management before paying.
+                          </p>
+                        )}
+
+                        {(w.status === 'pending' || w.status === 'approved') && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
                           <input
                             type="text"
                             placeholder="Payment Ref (e.g. TXN9941)"
@@ -1709,8 +2019,9 @@ export function AdminConsole({
                           Paid Ref: {w.paymentReference} · Date: {w.actualPaymentDate}
                         </p>
                       )}
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
